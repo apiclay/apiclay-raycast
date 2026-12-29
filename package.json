@@ -1,0 +1,192 @@
+{
+  "$schema": "https://www.raycast.com/schemas/extension.json",
+  "name": "apiclay",
+  "title": "ApiClay",
+  "description": "Search 1,500+ REST APIs on ApiClay, manage Client Apps, Monitors, Websets, Automations, Spec Imports, and Account Status across all 18 MCP tools and /v1/ REST endpoints, call live gateway routes, extract up to 20 URLs, and copy cURL, TypeScript, Python, MCP, or @apiclay/web snippets.",
+  "icon": "icon.png",
+  "author": "apiclay",
+  "homepage": "https://apiclay.com",
+  "bugs": {
+    "url": "https://apiclay.com/contact",
+    "email": "hello@apiclay.com"
+  },
+  "platforms": [
+    "macOS",
+    "Windows"
+  ],
+  "categories": [
+    "Developer Tools",
+    "Web"
+  ],
+  "keywords": [
+    "apiclay",
+    "api-marketplace",
+    "rest-api",
+    "mcp-server",
+    "web-scraping",
+    "html-to-markdown",
+    "url-extract",
+    "client-apps",
+    "curl",
+    "snippets"
+  ],
+  "license": "MIT",
+  "preferences": [
+    {
+      "name": "apiKey",
+      "type": "password",
+      "required": true,
+      "title": "ApiClay API Key",
+      "description": "Your personal buyer API key from https://apiclay.com/dashboard/keys (stored securely in Raycast Keychain)",
+      "placeholder": "apiclay_..."
+    },
+    {
+      "name": "baseUrl",
+      "type": "textfield",
+      "required": false,
+      "default": "https://api.apiclay.com",
+      "title": "Gateway Base URL",
+      "description": "ApiClay gateway base URL (HTTPS required)"
+    },
+    {
+      "name": "defaultProxyConfig",
+      "type": "textfield",
+      "required": false,
+      "default": "{\"apiclay\":\"residential\",\"country\":\"US\",\"cap_bytes\":2000000}",
+      "title": "Default X-Proxy-Config (JSON)",
+      "description": "Default proxy configuration JSON sent in X-Proxy-Config for /v1/api/apiclay/extract"
+    },
+    {
+      "name": "defaultClientAppId",
+      "type": "textfield",
+      "required": false,
+      "title": "Default Public Client App ID (app_...)",
+      "description": "Optional public Client App ID for @apiclay/web snippets; never enter a secret apiclay_* API key here",
+      "placeholder": "app_YOUR_WEB_ID"
+    }
+  ],
+  "commands": [
+    {
+      "name": "search-apis",
+      "title": "Search APIs",
+      "subtitle": "ApiClay",
+      "description": "Search 1,500+ APIs on the ApiClay marketplace and inspect route contracts, inputs, and pricing",
+      "keywords": [
+        "api",
+        "marketplace",
+        "catalog",
+        "discover",
+        "mcp",
+        "rest"
+      ],
+      "mode": "view"
+    },
+    {
+      "name": "call-api",
+      "title": "Call API Route",
+      "subtitle": "ApiClay",
+      "description": "Execute a live ApiClay REST gateway route (/v1/api/<vendor>/<path>) with optional HTML and render headers",
+      "keywords": [
+        "rest",
+        "http",
+        "gateway",
+        "request",
+        "fetch"
+      ],
+      "mode": "view"
+    },
+    {
+      "name": "extract-url",
+      "title": "Extract URL",
+      "subtitle": "ApiClay",
+      "description": "Extract Markdown, structured JSON, or text from 1 to 20 URLs via /v1/api/apiclay/extract",
+      "keywords": [
+        "scrape",
+        "markdown",
+        "html",
+        "extract",
+        "web",
+        "crawler"
+      ],
+      "mode": "view"
+    },
+    {
+      "name": "generate-snippet",
+      "title": "Generate Code Snippet",
+      "subtitle": "ApiClay",
+      "description": "Generate cURL, JavaScript/TypeScript, Python, MCP config, or browser-safe @apiclay/web snippets",
+      "keywords": [
+        "curl",
+        "typescript",
+        "python",
+        "mcp",
+        "sdk",
+        "snippet"
+      ],
+      "mode": "view"
+    },
+    {
+      "name": "manage-client-apps",
+      "title": "Manage Client Apps",
+      "subtitle": "ApiClay",
+      "description": "List, create, update, pause, test-call, and copy SDK snippets for ApiClay Client Apps",
+      "keywords": [
+        "client-apps",
+        "app-id",
+        "web-sdk",
+        "mcp",
+        "origins"
+      ],
+      "mode": "view"
+    },
+    {
+      "name": "account-status",
+      "title": "View Account Status & Pricing",
+      "subtitle": "ApiClay",
+      "description": "Inspect ApiClay credit balance, spend summary (/v1/account/status), and proxy/browser fees (/v1/pricing/catalog)",
+      "keywords": [
+        "balance",
+        "credits",
+        "pricing",
+        "account",
+        "proxy"
+      ],
+      "mode": "view"
+    },
+    {
+      "name": "manage-monitors",
+      "title": "Manage Monitors & Websets",
+      "subtitle": "ApiClay",
+      "description": "List, create, run, and inspect ApiClay Monitors, Websets, Automations, and Spec Imports via /v1/ REST endpoints",
+      "keywords": [
+        "monitors",
+        "websets",
+        "automations",
+        "webhooks",
+        "import",
+        "openapi"
+      ],
+      "mode": "view"
+    }
+  ],
+  "dependencies": {
+    "@raycast/api": "^1.93.0",
+    "@raycast/utils": "^1.19.0"
+  },
+  "devDependencies": {
+    "@raycast/eslint-config": "^1.0.11",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "eslint": "^9.0.0",
+    "prettier": "^3.4.0",
+    "typescript": "^5.7.0"
+  },
+  "scripts": {
+    "build": "ray build -e dist",
+    "dev": "ray develop",
+    "fix-lint": "ray lint --fix",
+    "lint": "ray lint",
+    "publish": "npx @raycast/api@latest publish",
+    "test": "node --test test/*.test.ts"
+  }
+}
