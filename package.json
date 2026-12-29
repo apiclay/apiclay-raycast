@@ -37,32 +37,54 @@
       "type": "password",
       "required": true,
       "title": "ApiClay API Key",
-      "description": "Your personal buyer API key from https://apiclay.com/dashboard/keys (stored securely in Raycast Keychain)",
+      "description": "Your personal buyer API key from https://apiclay.com/dashboard/keys (stored securely in Raycast Keychain).",
       "placeholder": "apiclay_..."
-    },
-    {
-      "name": "baseUrl",
-      "type": "textfield",
-      "required": false,
-      "default": "https://api.apiclay.com",
-      "title": "Gateway Base URL",
-      "description": "ApiClay gateway base URL (HTTPS required)"
     },
     {
       "name": "defaultProxyConfig",
       "type": "textfield",
       "required": false,
       "default": "{\"apiclay\":\"residential\",\"country\":\"US\",\"cap_bytes\":2000000}",
-      "title": "Default X-Proxy-Config (JSON)",
-      "description": "Default proxy configuration JSON sent in X-Proxy-Config for /v1/api/apiclay/extract"
+      "title": "Default Proxy Settings (JSON)",
+      "description": "Default non-secret proxy JSON for webpage extraction (Header X-Proxy-Config). Never write a proxy password here; use the Own Proxy fields below instead."
+    },
+    {
+      "name": "proxyHostname",
+      "type": "textfield",
+      "required": false,
+      "title": "Own Proxy Host:Port (Optional)",
+      "description": "Optional proxy address as host:port without http:// or credentials. Used only when you check 'Use my own proxy'.",
+      "placeholder": "proxy.example.com:8080"
+    },
+    {
+      "name": "proxyUsername",
+      "type": "textfield",
+      "required": false,
+      "title": "Own Proxy Username (Optional)",
+      "description": "Optional username for your own proxy host above."
+    },
+    {
+      "name": "proxyPassword",
+      "type": "password",
+      "required": false,
+      "title": "Own Proxy Password (Optional)",
+      "description": "Optional password for your own proxy (stored securely in Raycast Keychain and only sent to the matching Own Proxy Host:Port)."
     },
     {
       "name": "defaultClientAppId",
       "type": "textfield",
       "required": false,
       "title": "Default Public Client App ID (app_...)",
-      "description": "Optional public Client App ID for @apiclay/web snippets; never enter a secret apiclay_* API key here",
+      "description": "Optional public Client App ID for @apiclay/web snippets. Never enter a secret apiclay_* API key here.",
       "placeholder": "app_YOUR_WEB_ID"
+    },
+    {
+      "name": "baseUrl",
+      "type": "textfield",
+      "required": false,
+      "default": "https://api.apiclay.com",
+      "title": "Gateway Base URL (Advanced)",
+      "description": "Advanced: custom gateway base URL (HTTPS required). Leave as default unless directed."
     }
   ],
   "commands": [
@@ -70,7 +92,7 @@
       "name": "search-apis",
       "title": "Search APIs",
       "subtitle": "ApiClay",
-      "description": "Search 1,500+ APIs on the ApiClay marketplace and inspect route contracts, inputs, and pricing",
+      "description": "Search 1,500+ APIs on the marketplace and inspect routes, inputs, and pricing. Free.",
       "keywords": [
         "api",
         "marketplace",
@@ -85,7 +107,7 @@
       "name": "call-api",
       "title": "Call API Route",
       "subtitle": "ApiClay",
-      "description": "Execute a live ApiClay REST gateway route (/v1/api/<vendor>/<path>) with optional HTML and render headers",
+      "description": "Call a live marketplace API route with optional HTML extraction and rendering controls. Uses credits.",
       "keywords": [
         "rest",
         "http",
@@ -99,7 +121,7 @@
       "name": "extract-url",
       "title": "Extract URL",
       "subtitle": "ApiClay",
-      "description": "Extract Markdown, structured JSON, or text from 1 to 20 URLs via /v1/api/apiclay/extract",
+      "description": "Extract Markdown, structured JSON, or text from 1 to 20 webpage URLs. Uses credits.",
       "keywords": [
         "scrape",
         "markdown",
@@ -114,7 +136,7 @@
       "name": "generate-snippet",
       "title": "Generate Code Snippet",
       "subtitle": "ApiClay",
-      "description": "Generate cURL, JavaScript/TypeScript, Python, MCP config, or browser-safe @apiclay/web snippets",
+      "description": "Generate cURL, JavaScript/TypeScript, Python, MCP config, or browser-safe @apiclay/web snippets. Free.",
       "keywords": [
         "curl",
         "typescript",
@@ -129,7 +151,7 @@
       "name": "manage-client-apps",
       "title": "Manage Client Apps",
       "subtitle": "ApiClay",
-      "description": "List, create, update, pause, test-call, and copy SDK snippets for ApiClay Client Apps",
+      "description": "List, create, update, pause, test-call, and copy SDK snippets for Client Apps.",
       "keywords": [
         "client-apps",
         "app-id",
@@ -143,7 +165,7 @@
       "name": "account-status",
       "title": "View Account Status & Pricing",
       "subtitle": "ApiClay",
-      "description": "Inspect ApiClay credit balance, spend summary (/v1/account/status), and proxy/browser fees (/v1/pricing/catalog)",
+      "description": "Inspect credit balance, spend summary, and proxy or browser pricing. Free.",
       "keywords": [
         "balance",
         "credits",
@@ -157,7 +179,7 @@
       "name": "manage-monitors",
       "title": "Manage Monitors & Websets",
       "subtitle": "ApiClay",
-      "description": "List, create, run, and inspect ApiClay Monitors, Websets, Automations, and Spec Imports via /v1/ REST endpoints",
+      "description": "List, create, pause, resume, run, and inspect Monitors, Websets, Automations, and Spec Imports.",
       "keywords": [
         "monitors",
         "websets",

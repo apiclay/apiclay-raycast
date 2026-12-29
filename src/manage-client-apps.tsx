@@ -13,7 +13,7 @@ import {
   showToast,
   useNavigation,
 } from "@raycast/api";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ApiClayClient,
   CLIENT_APP_PLATFORMS,
@@ -21,6 +21,7 @@ import {
   formatClientAppDetailMarkdown,
   parseClientAppRoutesText,
   parseJsonObjectInput,
+  parseStringListInput,
   type ApiClayPreferences,
   type ClientAppOut,
   type ClientAppsListOutput,
@@ -36,10 +37,7 @@ function CreateClientAppForm({ onCreated }: { onCreated: () => void }) {
     setIsSubmitting(true);
     try {
       const routes = parseClientAppRoutesText(values.routesText);
-      const origins = values.originsText
-        .split(/[\r\n,]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const origins = parseStringListInput(values.originsText);
       const client = new ApiClayClient({ apiKey: prefs.apiKey, baseUrl: prefs.baseUrl });
       const created = await client.createClientApp({
         name: values.name,
@@ -132,10 +130,7 @@ function AddRoutesOriginsForm({ appId, onUpdated }: { appId: string; onUpdated: 
     setIsSubmitting(true);
     try {
       const routes = values.routesText.trim() ? parseClientAppRoutesText(values.routesText) : undefined;
-      const origins = values.originsText
-        .split(/[\r\n,]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const origins = parseStringListInput(values.originsText);
       const client = new ApiClayClient({ apiKey: prefs.apiKey, baseUrl: prefs.baseUrl });
       await client.addClientAppRoutes({
         app_id: appId,
@@ -187,10 +182,7 @@ function UpdateClientAppForm({ app, onUpdated }: { app: ClientAppOut; onUpdated:
     setIsSubmitting(true);
     try {
       const client = new ApiClayClient({ apiKey: prefs.apiKey, baseUrl: prefs.baseUrl });
-      const removeOrigins = values.removeOrigins
-        .split(/[\r\n,]+/)
-        .map((s) => s.trim())
-        .filter(Boolean);
+      const removeOrigins = parseStringListInput(values.removeOrigins);
       const removeRoutes = values.removeRoutes.trim() ? parseClientAppRoutesText(values.removeRoutes) : undefined;
 
       await client.updateClientApp({
@@ -250,30 +242,105 @@ function CallAsClientAppForm({ app }: { app: ClientAppOut }) {
   const prefs = getPreferenceValues<ApiClayPreferences>();
   const { push } = useNavigation();
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const firstRoute = app.routes?.[0];
+  const [isLoadingRoutes, setIsLoadingRoutes] = useState(!app.routes);
+  const [allowedRoutes, setAllowedRoutes] = useState(app.routes ?? []);
+  const firstRoute = allowedRoutes[0];
+  const [selectedPreset, setSelectedPreset] = useState(firstRoute ? "0" : "custom");
+  const [vendor, setVendor] = useState(firstRoute?.vendor ?? "");
+  const [routePath, setRoutePath] = useState(firstRoute?.path ?? "");
+  const [method, setMethod] = useState(firstRoute?.method?.toUpperCase() || "GET");
+  const userEditedRef = useRef(false);
+
+  useEffect(() => {
+    if (app.routes && app.routes.length > 0) {
+      setIsLoadingRoutes(false);
+      return;
+    }
+    let cancelled = false;
+    async function loadAppRoutes() {
+      setIsLoadingRoutes(true);
+      try {
+        const client = new ApiClayClient({ apiKey: prefs.apiKey, baseUrl: prefs.baseUrl });
+        const detail = await client.listClientApps({ app_id: app.app_id });
+        const routes = detail.app?.routes ?? [];
+        if (!cancelled && routes.length > 0) {
+          setAllowedRoutes(routes);
+          if (!userEditedRef.current) {
+            setSelectedPreset("0");
+            setVendor((prev) => (prev ? prev : routes[0].vendor));
+            setRoutePath((prev) => (prev ? prev : routes[0].path));
+            setMethod(routes[0].method.toUpperCase() || "GET");
+          }
+        }
+      } catch {
+        // Keep manual route entry available if detail fetch fails
+      } finally {
+        if (!cancelled) setIsLoadingRoutes(false);
+      }
+    }
+    void loadAppRoutes();
+    return () => {
+      cancelled = true;
+    };
+  }, [app.app_id, app.routes, prefs.apiKey, prefs.baseUrl]);
+
+  function handlePresetChange(val: string) {
+    userEditedRef.current = true;
+    setSelectedPreset(val);
+    if (val !== "custom") {
+      const idx = Number.parseInt(val, 10);
+      const picked = allowedRoutes[idx];
+      if (picked) {
+        setVendor(picked.vendor);
+        setRoutePath(picked.path);
+        setMethod(picked.method.toUpperCase() || "GET");
+      }
+    }
+  }
+
+  function handleVendorChange(val: string) {
+    userEditedRef.current = true;
+    setVendor(val);
+  }
+
+  function handlePathChange(val: string) {
+    userEditedRef.current = true;
+    setRoutePath(val);
+  }
+
+  function handleMethodChange(val: string) {
+    userEditedRef.current = true;
+    setMethod(val);
+  }
 
   async function handleSubmit(values: { vendor: string; path: string; method: string; paramsJson: string }) {
+    const activeMethod = (values.method || method).toUpperCase();
+    const activeVendor = (values.vendor || vendor).trim();
+    const activePath = (values.path || routePath).trim();
     const confirmed = await confirmAlert({
       title: `Test Call as ${app.app_id}?`,
-      message: `Executes billed call ${values.method} ${values.vendor}/${values.path.replace(/^\/+/, "")} enforcing this Client App's permission group and rate limits.`,
+      message: `Runs a live call ${activeMethod} ${activeVendor}/${activePath.replace(/^\/+/, "")} enforcing this Client App's permission group and rate limits. Uses credits.`,
       primaryAction: { title: "Run Test Call", style: Alert.ActionStyle.Default },
     });
     if (!confirmed) return;
 
     setIsSubmitting(true);
     try {
-      const parsed = parseJsonObjectInput(values.paramsJson, "Parameters JSON");
+      const parsed = parseJsonObjectInput(
+        values.paramsJson,
+        activeMethod === "GET" ? "Query Parameters" : "Request Body"
+      );
       const client = new ApiClayClient({ apiKey: prefs.apiKey, baseUrl: prefs.baseUrl });
       const res = await client.callAsClientApp({
         app_id: app.app_id,
-        vendor: values.vendor,
-        path: values.path,
-        method: values.method,
+        vendor: activeVendor,
+        path: activePath,
+        method: activeMethod,
         query:
-          values.method === "GET"
+          activeMethod === "GET"
             ? (parsed as Record<string, string | number | boolean | undefined | null> | undefined)
             : undefined,
-        body: values.method !== "GET" ? parsed : undefined,
+        body: activeMethod !== "GET" ? parsed : undefined,
       });
       const jsonText = JSON.stringify(res, null, 2);
       push(
@@ -300,7 +367,7 @@ function CallAsClientAppForm({ app }: { app: ClientAppOut }) {
 
   return (
     <Form
-      isLoading={isSubmitting}
+      isLoading={isSubmitting || isLoadingRoutes}
       navigationTitle={`Test Call as ${app.app_id}`}
       actions={
         <ActionPanel>
@@ -308,14 +375,35 @@ function CallAsClientAppForm({ app }: { app: ClientAppOut }) {
         </ActionPanel>
       }
     >
-      <Form.TextField id="vendor" title="Vendor" defaultValue={firstRoute?.vendor ?? ""} placeholder="recipes" />
-      <Form.TextField id="path" title="Route Path" defaultValue={firstRoute?.path ?? ""} placeholder="search" />
-      <Form.Dropdown id="method" title="HTTP Method" defaultValue={firstRoute?.method?.toUpperCase() || "GET"}>
+      {allowedRoutes.length > 0 && (
+        <Form.Dropdown
+          id="routePreset"
+          title="Allowed Route"
+          value={selectedPreset}
+          onChange={handlePresetChange}
+        >
+          {allowedRoutes.map((r, idx) => (
+            <Form.Dropdown.Item
+              key={`${r.method}-${r.vendor}-${r.path}-${idx}`}
+              value={String(idx)}
+              title={`${r.method.toUpperCase()} ${r.vendor}${r.path.startsWith("/") ? r.path : `/${r.path}`}`}
+            />
+          ))}
+          <Form.Dropdown.Item value="custom" title="Custom route..." />
+        </Form.Dropdown>
+      )}
+      <Form.TextField id="vendor" title="Vendor" value={vendor} onChange={handleVendorChange} placeholder="recipes" />
+      <Form.TextField id="path" title="Route Path" value={routePath} onChange={handlePathChange} placeholder="search" />
+      <Form.Dropdown id="method" title="HTTP Method" value={method} onChange={handleMethodChange}>
         {HTTP_METHODS.map((m) => (
           <Form.Dropdown.Item key={m} value={m} title={m} />
         ))}
       </Form.Dropdown>
-      <Form.TextArea id="paramsJson" title="Query or Body (JSON)" placeholder='{"q": "paneer"}' />
+      <Form.TextArea
+        id="paramsJson"
+        title={method === "GET" ? "Query Parameters (JSON)" : "Request Body (JSON)"}
+        placeholder='{"q": "paneer"}'
+      />
     </Form>
   );
 }
@@ -418,8 +506,8 @@ export default function ManageClientAppsCommand() {
     setIsLoading(true);
     try {
       const client = new ApiClayClient({ apiKey: prefs.apiKey, baseUrl: prefs.baseUrl });
-      const res = await client.listClientApps();
-      setApps(res.apps ?? []);
+      const res = await client.listAllClientApps();
+      setApps(res.apps);
       setCreditsLeft(res.credits_left);
     } catch (err) {
       setApps([]);

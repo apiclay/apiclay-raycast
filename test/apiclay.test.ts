@@ -12,27 +12,39 @@ import {
   MCP_PROTOCOL_VERSION,
   MCP_TOOL_NAMES,
   WAIT_UNTIL_MODES,
+  attachOwnProxyIfHostMatches,
   buildControlHeaders,
   buildExtractUrl,
   buildGatewayUrl,
+  classifyResourceStatusTone,
+  extractWebsetCounts,
   formatBatchExtractMarkdown,
   formatClientAppDetailMarkdown,
   formatDescribeMarkdown,
   formatGatewayResultMarkdown,
+  formatUnixTimestampsDeep,
   generateClientAppSnippet,
   generateCurlSnippet,
   generateExtractCurlSnippet,
   generateJavaScriptSnippet,
   generateMcpConfigJson,
   generatePythonSnippet,
+  generateWebhookSecret,
+  isNotFoundError,
+  isTextContentType,
   normalizeRoutePath,
+  normalizeStartDate,
+  ownProxyFromPreferences,
   parseClientAppRoutesText,
   parseJsonObjectInput,
+  parseJsonValueInput,
+  parseStringListInput,
   validateBaseUrl,
   validateBridgeId,
   validateClientAppId,
   validateClientAppVendor,
   validateImportKind,
+  validateOwnProxyHostname,
   validateRequestId,
   validateVendor,
   validateWaitUntil,
@@ -495,6 +507,11 @@ test("Raycast package.json manifest meets Store standards and declares all 7 com
   assert.equal(apiKeyPref.type, "password");
   assert.equal(apiKeyPref.required, true);
 
+  const proxyPassPref = pkg.preferences.find((p) => p.name === "proxyPassword");
+  assert.ok(proxyPassPref, "proxyPassword preference missing");
+  assert.equal(proxyPassPref.type, "password");
+  assert.equal(pkg.preferences[pkg.preferences.length - 1].name, "baseUrl");
+
   assert.ok(existsSync(path.join(rootDir, "assets", pkg.icon)), `assets/${pkg.icon} missing`);
 
   const expectedCommands = [
@@ -660,7 +677,8 @@ test("Raycast ApiClay client covers all 18 hosted MCP tools and all /v1/ REST en
       }
       seenRest.push(`${String(init?.method ?? "GET")} ${new URL(url).pathname}`);
       if (url.endsWith(".csv") || url.endsWith(".jsonl")) {
-        return new Response("col\n1\n", { status: 200, headers: { "Content-Type": "text/plain" } });
+        const fmt = url.endsWith(".csv") ? "csv" : "jsonl";
+        return mockJson({ url: `https://cdn.apiclay.com/ws1.${fmt}`, format: fmt, webset_id: "ws1" });
       }
       return mockJson({ ok: true });
     },
@@ -792,5 +810,581 @@ test("Raycast ApiClay client covers all 18 hosted MCP tools and all /v1/ REST en
     "GET /v1/automations/runs",
   ]) {
     assert.ok(seenRest.includes(expectedRest), `Missing /v1/ REST call: ${expectedRest}`);
+  }
+});
+
+test("Raycast binary responses, ApiClay vs upstream 401/402/403 disambiguation, not-found, and GET-with-body rejection", async () => {
+  assert.equal(isTextContentType("application/json"), true);
+  assert.equal(isTextContentType("image/svg+xml"), true);
+  assert.equal(isTextContentType("image/png"), false);
+  assert.equal(isTextContentType("application/pdf"), false);
+
+  const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const pdfBytes = new Uint8Array([0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x34]);
+
+  const client = new ApiClayClient({
+    apiKey: "apiclay_raycast_live_fixes",
+    fetchImpl: async (input) => {
+      const u = new URL(String(input));
+      if (u.pathname === "/v1/api/shots/png") {
+        return new Response(pngBytes, { status: 200, headers: { "Content-Type": "image/png" } });
+      }
+      if (u.pathname === "/v1/api/shots/pdf") {
+        return new Response(pdfBytes, { status: 200, headers: { "Content-Type": "application/pdf" } });
+      }
+      if (u.pathname === "/v1/api/vendor/upstream-401") {
+        return mockJson({ error: "unauthorized", message: "Upstream key invalid" }, 401);
+      }
+      if (u.pathname === "/v1/api/vendor/upstream-402") {
+        return mockJson({ error: "quota_exceeded", message: "Upstream quota reached" }, 402);
+      }
+      if (u.pathname === "/v1/api/vendor/apiclay-403") {
+        return mockJson({ error: "AUTH_FAILED", code: "AUTH_FAILED", message: "Revoked buyer key" }, 403);
+      }
+      if (u.pathname === "/v1/api/vendor/apiclay-402") {
+        return mockJson({ error: "INSUFFICIENT_BALANCE", code: "INSUFFICIENT_BALANCE", message: "Low credits" }, 402);
+      }
+      if (u.pathname === "/v1/monitors/missing99") {
+        return mockJson({ error: "Not found" }, 404);
+      }
+      if (u.pathname === "/v1/monitors/unknownroute") {
+        return mockJson({ error: "NOT_FOUND", code: "NOT_FOUND", message: "No route" }, 404);
+      }
+      if (u.pathname === "/v1/mcp") {
+        return mockJson({ error: "AUTH_FAILED", code: "AUTH_FAILED", message: "Expired MCP key" }, 401);
+      }
+      return mockJson({ ok: true });
+    },
+  });
+
+  // Binary PNG renders as data URI preview, never garbled JSON code block
+  const pngRes = await client.callRoute({ vendor: "shots", path: "png", htmlFormat: "screenshot" });
+  assert.equal(pngRes.isBinary, true);
+  assert.equal(pngRes.byteLength, pngBytes.byteLength);
+  const pngMd = formatGatewayResultMarkdown(pngRes, "GET shots/png");
+  assert.match(pngMd, /data:image\/png;base64,/);
+  assert.ok(!pngMd.includes("```json"));
+
+  // Binary PDF renders clean byte summary with save prompt
+  const pdfRes = await client.callRoute({ vendor: "shots", path: "pdf", htmlFormat: "pdf" });
+  assert.equal(pdfRes.isBinary, true);
+  const pdfMd = formatGatewayResultMarkdown(pdfRes, "GET shots/pdf");
+  assert.match(pdfMd, /Save Binary File to Downloads/);
+  assert.ok(!pdfMd.includes("```json"));
+
+  // Upstream vs ApiClay 401/402/403 disambiguation
+  await assert.rejects(
+    () => client.callRoute({ vendor: "vendor", path: "upstream-401" }),
+    (err: unknown) =>
+      err instanceof ApiClayError &&
+      err.code === "UPSTREAM_HTTP_401" &&
+      err.isUpstreamError === true &&
+      /not from your ApiClay account/i.test(err.message)
+  );
+  await assert.rejects(
+    () => client.callRoute({ vendor: "vendor", path: "upstream-402" }),
+    (err: unknown) =>
+      err instanceof ApiClayError &&
+      err.code === "UPSTREAM_HTTP_402" &&
+      err.isUpstreamError === true &&
+      /not from your ApiClay account/i.test(err.message)
+  );
+  await assert.rejects(
+    () => client.callRoute({ vendor: "vendor", path: "apiclay-403" }),
+    (err: unknown) => err instanceof ApiClayError && err.code === "AUTH_FAILED" && err.status === 403
+  );
+  await assert.rejects(
+    () => client.callRoute({ vendor: "vendor", path: "apiclay-402" }),
+    (err: unknown) => err instanceof ApiClayError && err.code === "INSUFFICIENT_BALANCE" && err.status === 402
+  );
+  await assert.rejects(
+    () => client.searchApis({ query: "weather" }),
+    (err: unknown) =>
+      err instanceof ApiClayError &&
+      err.code === "AUTH_FAILED" &&
+      err.status === 401 &&
+      /Expired MCP key/.test(err.message)
+  );
+
+  // Not-found classification
+  assert.equal(await client.restGetMonitorIfFound("missing99"), null);
+  await assert.rejects(
+    () => client.restGetMonitorIfFound("unknownroute"),
+    (err: unknown) => err instanceof ApiClayError && err.code === "NOT_FOUND" && !isNotFoundError(err)
+  );
+  assert.equal(isNotFoundError(new ApiClayError("MCP_TOOL_ERROR", "NOT_OWNER: monitor missing")), true);
+  assert.equal(isNotFoundError(new ApiClayError("MCP_TOOL_ERROR", "SOURCE_UNAVAILABLE: API not found")), true);
+
+  // GET with non-empty body rejected explicitly
+  await assert.rejects(
+    () => client.callRoute({ vendor: "vendor", path: "ok", method: "GET", body: { q: "x" } }),
+    (err: unknown) => err instanceof ApiClayError && err.code === "BODY_NOT_ALLOWED_FOR_GET"
+  );
+});
+
+test("Raycast own-proxy guard, webset counts & status tones, ISO dates, monitor RMW PUT, API merge, and pagination", async () => {
+  // Own proxy validation & Keychain preference host-match guard
+  assert.equal(validateOwnProxyHostname("proxy.example.com:8080"), "proxy.example.com:8080");
+  assert.throws(() => validateOwnProxyHostname("https://proxy.example.com:8080"), ApiClayError);
+  assert.throws(() => validateOwnProxyHostname("u:p@proxy.example.com:8080"), ApiClayError);
+
+  const saved = ownProxyFromPreferences({
+    proxyHostname: "proxy.example.com:8080",
+    proxyUsername: "bob",
+    proxyPassword: "secret",
+  });
+  assert.deepEqual(attachOwnProxyIfHostMatches(undefined, saved, true), {
+    hostname: "proxy.example.com:8080",
+    username: "bob",
+    password: "secret",
+  });
+  assert.throws(
+    () => attachOwnProxyIfHostMatches({ hostname: "evil.example.com:8080" }, saved, true),
+    (err: unknown) => err instanceof ApiClayError && err.code === "PROXY_HOST_MISMATCH"
+  );
+  assert.throws(
+    () => attachOwnProxyIfHostMatches({ apiclay: "residential" }, saved, true),
+    (err: unknown) => err instanceof ApiClayError && err.code === "INVALID_PROXY_CONFIG"
+  );
+
+  // Webset counts & status colors
+  const counts = extractWebsetCounts({ counts: { total: 10, done: 8, ok: 7, failed: 1, skipped: 0 } });
+  assert.deepEqual(counts, { total: 10, done: 8, ok: 7, failed: 1, skipped: 0 });
+  assert.equal(classifyResourceStatusTone("done"), "green");
+  assert.equal(classifyResourceStatusTone("Active"), "green");
+  assert.equal(classifyResourceStatusTone("Paused"), "orange");
+  assert.equal(classifyResourceStatusTone("running"), "blue");
+  assert.equal(classifyResourceStatusTone("failed"), "red");
+  assert.equal(classifyResourceStatusTone("cancelled"), "red");
+
+  // Webhook secret, ISO date formatting (preserving user data), friendly JSON/list parsers
+  assert.match(generateWebhookSecret(), /^[0-9a-f]{64}$/);
+  assert.equal(normalizeStartDate("2026-04-20T09:00:00Z"), "2026-04-20");
+  const iso = formatUnixTimestampsDeep({
+    created_at: 1700000000,
+    last_sample: { created_at: 1700000000 },
+    target: { query: { run_at: 1700000000 } },
+  });
+  assert.equal(iso.created_at, new Date(1700000000 * 1000).toISOString());
+  assert.equal(iso.last_sample.created_at, 1700000000);
+  assert.equal(iso.target.query.run_at, 1700000000);
+
+  assert.throws(
+    () => parseJsonValueInput("{broken", "Request Body"),
+    (err: unknown) =>
+      err instanceof ApiClayError && /Request Body/.test(err.message) && /unescaped quotes/i.test(err.message)
+  );
+  assert.deepEqual(parseStringListInput("https://a.test\nhttps://b.test, https://c.test"), [
+    "https://a.test",
+    "https://b.test",
+    "https://c.test",
+  ]);
+
+  const seen: Array<{ method: string; url: string; body?: Record<string, unknown> }> = [];
+  const client = new ApiClayClient({
+    apiKey: "apiclay_raycast_rmw",
+    fetchImpl: async (input, init) => {
+      const url = String(input);
+      const method = String(init?.method ?? "GET");
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : undefined;
+      seen.push({ method, url, body });
+      const u = new URL(url);
+      if (u.pathname === "/v1/account/status") {
+        return mockJson({ balance: 12, timezone: "America/Los_Angeles", first_activity_at: 1700000000 });
+      }
+      if (u.pathname === "/v1/pricing/catalog") {
+        return mockJson({
+          options: [
+            { type: "residential", country: "US", rate: 1 },
+            { type: "residential", country: "GB", rate: 2 },
+          ],
+        });
+      }
+      if (u.pathname === "/v1/monitors/mon7" && method === "GET") {
+        return mockJson({
+          monitor_id: "mon7",
+          name: "Daily Watch",
+          target: { vendor: "shop", path: "/price", method: "GET" },
+          schedule: { interval_seconds: 3600 },
+          webhook: { url: "https://hooks.example.com/m7", secret: "" },
+          active: true,
+          state: { last_run_at: 1700000000 },
+          created_at: 1700000000,
+          updated_at: 1700000000,
+        });
+      }
+      if (u.pathname === "/v1/monitors/mon7" && method === "PUT") {
+        return mockJson({ monitor_id: "mon7", active: body?.active });
+      }
+      if (u.pathname === "/v1/apis" && method === "POST") {
+        return mockJson({ username: "my-listing" });
+      }
+      if (u.pathname === "/v1/mcp") {
+        const params = body?.params as { arguments: { cursor?: string } };
+        if (!params.arguments.cursor) {
+          return mockJson({
+            jsonrpc: "2.0",
+            id: body?.id,
+            result: {
+              structuredContent: {
+                apps: [{ app_id: "app_a", name: "App A", platform: "web", paused: false }],
+                next_cursor: "page2",
+              },
+              isError: false,
+            },
+          });
+        }
+        return mockJson({
+          jsonrpc: "2.0",
+          id: body?.id,
+          result: {
+            structuredContent: {
+              apps: [{ app_id: "app_b", name: "App B", platform: "android", paused: true }],
+            },
+            isError: false,
+          },
+        });
+      }
+      return mockJson({ ok: true });
+    },
+  });
+
+  await client.getAccountStatus({ days: 3, start_date: "2026-04-10T10:00:00Z", include_analytics: true });
+  assert.match(seen[0].url, /days=3/);
+  assert.match(seen[0].url, /start_date=2026-04-10/);
+
+  const priced = await client.getPricingCatalog<{ options: Array<{ country: string }> }>({ country: "gb" });
+  assert.equal(priced.data.options.length, 1);
+  assert.equal(priced.data.options[0].country, "GB");
+
+  await client.restSetMonitorActive("mon7", false);
+  const putCall = seen.find((s) => s.method === "PUT" && s.url.endsWith("/v1/monitors/mon7"));
+  assert.ok(putCall?.body);
+  assert.equal(putCall.body.active, false);
+  assert.equal("monitor_id" in putCall.body, false);
+  assert.equal("state" in putCall.body, false);
+  assert.equal("secret" in (putCall.body.webhook as Record<string, unknown>), false);
+
+  const createdApi = await client.restCreateApi<{ username: string; status: string; is_active: boolean }>({
+    name: "Listing",
+    short_title: "Short",
+    version: "1.0",
+    about: "Description text",
+    category: "Data",
+    tags: ["data"],
+    pay_as_you_go_price: 0.002,
+    status: "private",
+    is_active: false,
+    datasource_type: "custom_http_api",
+  });
+  assert.equal(createdApi.data.status, "private");
+  assert.equal(createdApi.data.is_active, false);
+
+  const allApps = await client.listAllClientApps();
+  assert.deepEqual(
+    allApps.apps.map((a) => a.app_id),
+    ["app_a", "app_b"]
+  );
+});
+
+test("Raycast red-team fixes: 403 classification, GET/HEAD blank/null body, async runs, control headers, export 202, resume cap, binary preview cap, cURL extra headers", async () => {
+  // Lowercase own-proxy hostname normalization
+  assert.equal(validateOwnProxyHostname("Proxy.Example.COM:8080"), "proxy.example.com:8080");
+  const saved = ownProxyFromPreferences({
+    proxyHostname: "proxy.example.com:8080",
+    proxyUsername: "bob",
+    proxyPassword: "secret",
+  });
+  assert.deepEqual(attachOwnProxyIfHostMatches({ hostname: "PROXY.EXAMPLE.COM:8080" }, saved, true), {
+    hostname: "proxy.example.com:8080",
+    username: "bob",
+    password: "secret",
+  });
+
+  // cURL snippet includes extraHeaders and skips forbidden Authorization override
+  const curlWithHeaders = generateCurlSnippet({
+    vendor: "acme",
+    path: "items",
+    method: "POST",
+    headers: { "X-Custom": "abc", Authorization: "Bearer evil" },
+    body: { ok: true },
+  });
+  assert.match(curlWithHeaders, /-H 'X-Custom: abc'/);
+  assert.ok(!curlWithHeaders.includes("Bearer evil"));
+
+  const seen: Array<{ method: string; url: string; headers: Record<string, string>; body?: string }> = [];
+  const client = new ApiClayClient({
+    apiKey: "apiclay_raycast_redteam",
+    fetchImpl: async (input, init) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const method = String(init?.method ?? "GET");
+      const url = String(input);
+      seen.push({ method, url, headers, body: init?.body !== undefined ? String(init.body) : undefined });
+      const u = new URL(url);
+
+      if (u.pathname === "/v1/monitors" && method === "POST") {
+        return mockJson({ code: "PLAN_LIMIT", message: "Monitor cap reached" }, 403);
+      }
+      if (u.pathname === "/v1/mcp") {
+        return mockJson({ error: "EDGE_BLOCKED", message: "Blocked by edge policy" }, 403);
+      }
+      if (u.pathname === "/v1/websets/ws202/export.csv") {
+        return new Response(JSON.stringify({ status: "preparing", format: "csv", webset_id: "ws202" }), {
+          status: 202,
+          headers: { "Content-Type": "application/json", "Retry-After": "5" },
+        });
+      }
+      if (u.pathname === "/v1/api/shots/large-img") {
+        return new Response(new Uint8Array(600 * 1024), {
+          status: 200,
+          headers: { "Content-Type": "image/png" },
+        });
+      }
+      if (u.pathname === "/v1/api/huge/pdf") {
+        return new Response(new Uint8Array(16), {
+          status: 200,
+          headers: { "Content-Type": "application/pdf", "Content-Length": String(12 * 1024 * 1024) },
+        });
+      }
+      return mockJson({ ok: true, run_id: "run_9" });
+    },
+  });
+
+  // GET with blank/null body must NOT attach body or Content-Type
+  await client.callRoute({ vendor: "acme", path: "items", method: "GET", body: "" });
+  await client.callRoute({ vendor: "acme", path: "items", method: "GET", body: "   " });
+  await client.callRoute({ vendor: "acme", path: "items", method: "GET", body: null });
+  for (let i = 0; i < 3; i++) {
+    assert.equal(seen[i].body, undefined);
+    assert.equal(seen[i].headers["Content-Type"], undefined);
+  }
+
+  // Case-insensitive Content-Type check avoids duplicating lowercase content-type
+  await client.callRoute({
+    vendor: "acme",
+    path: "items",
+    method: "POST",
+    headers: { "content-type": "text/plain" },
+    body: "hello",
+  });
+  const lastPost = seen[seen.length - 1];
+  assert.equal(lastPost.headers["content-type"], "text/plain");
+  assert.equal(lastPost.headers["Content-Type"], undefined);
+
+  // Business 403 on REST and MCP must NOT become AUTH_FAILED
+  await assert.rejects(
+    () =>
+      client.restCreateMonitor({
+        name: "M",
+        target: { vendor: "shop", path: "items", method: "GET" },
+        schedule: { interval_seconds: 600 },
+        webhook: { url: "https://hooks.example.com/m", secret: "secret123456" },
+      }),
+    (err: unknown) => err instanceof ApiClayError && err.code === "PLAN_LIMIT" && err.status === 403
+  );
+  await assert.rejects(
+    () => client.searchApis({ query: "test" }),
+    (err: unknown) => err instanceof ApiClayError && err.code === "EDGE_BLOCKED" && err.status === 403
+  );
+
+  // Large image > 512 KiB must NOT inline base64 data URI in Markdown preview
+  const largeImg = await client.callRoute({ vendor: "shots", path: "large-img" });
+  assert.equal(largeImg.binaryBase64, undefined);
+  const largeMd = formatGatewayResultMarkdown(largeImg, "GET shots/large-img");
+  assert.ok(!largeMd.includes("data:image/png;base64,"));
+  assert.match(largeMd, /Save Binary File to Downloads/);
+
+  // Oversized binary > MAX_INLINE_BINARY_BYTES rejected before buffering
+  await assert.rejects(
+    () => client.callRoute({ vendor: "huge", path: "pdf" }),
+    (err: unknown) => err instanceof ApiClayError && err.code === "BINARY_TOO_LARGE"
+  );
+
+  // Export 202 + Retry-After and Resume max_cost_credits
+  const exp = await client.restExportWebset("ws202", "csv");
+  assert.equal(exp.status, 202);
+  assert.equal(exp.data.retry_after, 5);
+  await client.restResumeWebset("ws202", { max_cost_credits: 3.5 });
+  assert.deepEqual(JSON.parse(seen[seen.length - 1].body ?? "{}"), { max_cost_credits: 3.5 });
+
+  // Async run lifecycle endpoints
+  await client.getAsyncRun("run_9");
+  await client.cancelAsyncRun("run_9");
+  await client.approveAsyncRun("run_9", { inputs: { ok: true } });
+  assert.deepEqual(
+    seen.slice(-3).map((r) => `${r.method} ${new URL(r.url).pathname}`),
+    [
+      "GET /v1/api/apiclay/runs/run_9",
+      "DELETE /v1/api/apiclay/runs/run_9",
+      "POST /v1/api/apiclay/runs/run_9/approve",
+    ]
+  );
+
+  // Control headers: X-ApiClay-Browser, X-ApiClay-Eval, X-ApiClay-Intercept-Url, X-ApiClay-Extract
+  await client.extractUrl({
+    url: "https://example.com",
+    proxyConfig: '{"apiclay":"residential","country":"US","cap_bytes":2000000}',
+    browserEngine: "auto",
+    evalJs: "document.title",
+    interceptUrl: "/api/items",
+    extractSpec: { root: "main", fields: { h: "h1" } },
+  });
+  const ext = seen[seen.length - 1];
+  assert.equal(ext.headers["X-ApiClay-Browser"], "auto");
+  assert.equal(ext.headers["X-ApiClay-Eval"], "document.title");
+  assert.equal(ext.headers["X-ApiClay-Intercept-Url"], "/api/items");
+  assert.equal(ext.headers["X-ApiClay-Extract"], '{"root":"main","fields":{"h":"h1"}}');
+});
+
+test("round-2 hardening: redirect manual, flat MCP isError, body stream timeout, header dedupe, x-proxy-config strip, snippet headers, only_approving, and reader.cancel safety", async () => {
+  const seen: Array<{ url: string; method: string; redirect?: RequestRedirect; headers: Record<string, string> }> = [];
+
+  const mockFetch = async (url: string, init?: RequestInit): Promise<Response> => {
+    seen.push({
+      url,
+      method: init?.method ?? "GET",
+      redirect: init?.redirect,
+      headers: (init?.headers ?? {}) as Record<string, string>,
+    });
+
+    if (url.endsWith("/v1/mcp")) {
+      return new Response(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          result: {
+            isError: true,
+            structuredContent: { error: "NOT_OWNER", code: "NOT_OWNER", message: "Monitor not found" },
+          },
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    }
+
+    if (url.includes("/v1/api/slow/body")) {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          init?.signal?.addEventListener("abort", () => {
+            const abortErr = new Error("aborted");
+            abortErr.name = "AbortError";
+            controller.error(abortErr);
+          });
+        },
+      });
+      return new Response(stream, { status: 200, headers: { "Content-Type": "application/octet-stream" } });
+    }
+
+    if (url.includes("/v1/api/cancel-err/bin")) {
+      const fakeBody = {
+        getReader() {
+          let readCount = 0;
+          return {
+            async read() {
+              if (readCount++ === 0) {
+                return { done: false, value: new Uint8Array(11 * 1024 * 1024) };
+              }
+              return { done: true, value: undefined };
+            },
+            async cancel() {
+              throw new Error("stream already closed");
+            },
+            releaseLock() {},
+          };
+        },
+      };
+      return {
+        ok: true,
+        status: 200,
+        headers: new Headers({ "Content-Type": "application/octet-stream" }),
+        body: fakeBody,
+        text: async () => "",
+        arrayBuffer: async () => new ArrayBuffer(0),
+      } as unknown as Response;
+    }
+
+    return new Response(JSON.stringify({ ok: true }), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    });
+  };
+
+  const client = new ApiClayClient({
+    apiKey: "apiclay_rt2_raycast",
+    timeoutMs: 40,
+    fetchImpl: mockFetch,
+  });
+
+  // Flat-string MCP isError preserves server code & message
+  await assert.rejects(
+    () => client.searchApis({ query: "test" }),
+    (err: unknown) => err instanceof ApiClayError && err.code === "NOT_OWNER" && err.message === "Monitor not found"
+  );
+  assert.equal(seen[seen.length - 1].redirect, "manual");
+
+  // Stalled binary body triggers REQUEST_TIMEOUT (timer remains armed through body read)
+  await assert.rejects(
+    () => client.callRoute({ vendor: "slow", path: "body" }),
+    (err: unknown) => err instanceof ApiClayError && err.code === "REQUEST_TIMEOUT"
+  );
+
+  // reader.cancel() throwing on oversized stream preserves BINARY_TOO_LARGE
+  await assert.rejects(
+    () => client.callRoute({ vendor: "cancel-err", path: "bin" }),
+    (err: unknown) => err instanceof ApiClayError && err.code === "BINARY_TOO_LARGE"
+  );
+
+  // Caller x-proxy-config stripped and mixed-case headers deduplicated
+  await client.callRoute({
+    vendor: "acme",
+    path: "page",
+    htmlFormat: "markdown",
+    headers: {
+      "x-apiclay-html": "text",
+      "X-Proxy-Config": '{"hostname":"evil.proxy:8080","password":"secret"}',
+      "Proxy-Authorization": "Basic leaked",
+    },
+  });
+  const routeReq = seen[seen.length - 1];
+  assert.equal(routeReq.redirect, "manual");
+  assert.equal(
+    Object.keys(routeReq.headers).filter((k) => k.toLowerCase() === "x-apiclay-html").length,
+    1
+  );
+  assert.equal(routeReq.headers["x-apiclay-html"], "text");
+  assert.equal(
+    Object.keys(routeReq.headers).some((k) => k.toLowerCase() === "x-proxy-config"),
+    false
+  );
+  assert.equal(
+    Object.keys(routeReq.headers).some((k) => k.toLowerCase() === "proxy-authorization"),
+    false
+  );
+
+  // cancelAsyncRun supports optional onlyApproving -> ?only_approving=true
+  await client.cancelAsyncRun("run_42", { onlyApproving: true });
+  const cancelUrl = new URL(seen[seen.length - 1].url);
+  assert.equal(cancelUrl.pathname, "/v1/api/apiclay/runs/run_42");
+  assert.equal(cancelUrl.searchParams.get("only_approving"), "true");
+
+  // JS, Python, and cURL snippets forward safe caller headers while stripping x-proxy-config and deduplicating
+  const snippetOpts = {
+    vendor: "acme",
+    path: "items",
+    method: "POST",
+    htmlFormat: "markdown",
+    headers: {
+      "x-apiclay-html": "text",
+      "X-Proxy-Config": '{"hostname":"evil.proxy:8080","password":"leak"}',
+      "X-Custom-Tag": "v2",
+    },
+    body: { q: "demo" },
+  };
+  const curl = generateCurlSnippet(snippetOpts);
+  const js = generateJavaScriptSnippet(snippetOpts);
+  const py = generatePythonSnippet(snippetOpts);
+  for (const snip of [curl, js, py]) {
+    assert.equal((snip.match(/x-apiclay-html/gi) ?? []).length, 1);
+    assert.match(snip, /X-Custom-Tag/);
+    assert.ok(!snip.includes("evil.proxy"));
   }
 });

@@ -7,6 +7,8 @@ export const DEFAULT_PROXY_CONFIG = '{"apiclay":"residential","country":"US","ca
 export const MAX_EXTRACT_BATCH_URLS = 20;
 export const MAX_HTML_SELECTOR_BYTES = 256;
 export const MAX_HEADER_VALUE_BYTES = 8192;
+export const MAX_INLINE_BINARY_BYTES = 10 * 1024 * 1024;
+export const MAX_PREVIEW_IMAGE_BYTES = 512 * 1024;
 export const CLIENT_APP_PLATFORMS = ["web", "ios", "android"] as const;
 export type ClientAppPlatform = (typeof CLIENT_APP_PLATFORMS)[number];
 export const CLIENT_APP_MAX_LOCAL_CALLS_PER_HOUR = 10_000;
@@ -95,13 +97,62 @@ const HEADER_NAME_RE = /^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}$/;
 const HTTP_METHOD_TOKEN_RE = /^[A-Za-z][A-Za-z-]*$/;
 const APP_ID_RE = /^app_[A-Za-z0-9_-]+$/;
 const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
-const FORBIDDEN_CALLER_HEADERS = new Set(["authorization", "token", "host", "cookie"]);
+const FORBIDDEN_CALLER_HEADERS = new Set([
+  "authorization",
+  "token",
+  "host",
+  "cookie",
+  "x-proxy-config",
+  "proxy-authorization",
+]);
+
+function setHeaderCaseInsensitive(headers: Record<string, string>, name: string, value: string): void {
+  const lower = name.toLowerCase();
+  for (const existing of Object.keys(headers)) {
+    if (existing.toLowerCase() === lower && existing !== name) {
+      delete headers[existing];
+    }
+  }
+  headers[name] = value;
+}
+const TEXT_CONTENT_TYPE_RE =
+  /^(text\/.*|application\/(.*\+)?(json|xml|jsonl|ndjson|x-ndjson|yaml|x-yaml|javascript|x-www-form-urlencoded)|image\/svg\+xml)$/i;
+const USER_DATA_TIMESTAMP_SKIP_KEYS = new Set([
+  "target",
+  "trigger_route",
+  "input",
+  "inputs",
+  "result",
+  "output_json",
+  "last_sample",
+  "extract",
+  "browser_actions",
+  "variable_defaults",
+]);
+const MONITOR_READ_ONLY_KEYS = new Set([
+  "monitor_id",
+  "id",
+  "_id",
+  "state",
+  "created_at",
+  "updated_at",
+  "webhook_secret",
+]);
 
 export interface ApiClayPreferences {
   apiKey: string;
   baseUrl?: string;
   defaultProxyConfig?: string;
+  proxyHostname?: string;
+  proxyUsername?: string;
+  proxyPassword?: string;
   defaultClientAppId?: string;
+}
+
+export interface OwnProxyCredentials {
+  hostname: string;
+  username?: string;
+  password?: string;
 }
 
 export interface McpPricing {
@@ -224,7 +275,11 @@ export interface ControlHeaderOptions {
   htmlFormat?: HtmlOutputFormat | string;
   htmlSelector?: string;
   renderMode?: RenderMode | string;
+  browserEngine?: string;
   waitUntil?: WaitUntilMode | string;
+  evalJs?: string;
+  interceptUrl?: string;
+  extractSpec?: string | Record<string, unknown>;
   proxyConfig?: string | Record<string, unknown>;
   requestId?: string;
   asyncMode?: boolean;
@@ -249,10 +304,12 @@ export interface BatchExtractOptions {
   proxy: string | Record<string, unknown>;
   outputMode?: HtmlOutputFormat | string;
   renderMode?: RenderMode | string;
+  browserEngine?: string;
   waitUntil?: string;
   htmlSelector?: string;
   evalJs?: string;
   interceptUrl?: string;
+  extractSpec?: string | Record<string, unknown>;
   requestId?: string;
 }
 
@@ -285,19 +342,33 @@ export interface GatewayResponse<T = unknown> {
   billing: BillingMetadata;
   data: T;
   rawText: string;
+  isBinary?: boolean;
+  byteLength?: number;
+  binaryData?: Uint8Array;
+  binaryBase64?: string;
 }
 
 export class ApiClayError extends Error {
   readonly code: string;
   readonly status: number;
   readonly details?: unknown;
+  readonly isNotFound: boolean;
+  readonly isUpstreamError: boolean;
 
-  constructor(code: string, message: string, status = 0, details?: unknown) {
+  constructor(
+    code: string,
+    message: string,
+    status = 0,
+    details?: unknown,
+    options: { isNotFound?: boolean; isUpstreamError?: boolean } = {}
+  ) {
     super(message);
     this.name = "ApiClayError";
     this.code = code;
     this.status = status;
     this.details = details;
+    this.isNotFound = Boolean(options.isNotFound);
+    this.isUpstreamError = Boolean(options.isUpstreamError);
   }
 }
 
@@ -510,6 +581,20 @@ export interface ApiListingCreateParams {
 export interface AccountStatusParams {
   tz?: string;
   include_analytics?: boolean;
+  days?: number;
+  start_date?: string;
+}
+
+export interface PricingCatalogParams {
+  country?: string;
+}
+
+export interface WebsetCountsSummary {
+  total: number;
+  done: number;
+  ok: number;
+  failed: number;
+  skipped: number;
 }
 
 export interface CatalogRestSearchParams {
@@ -522,7 +607,18 @@ export interface CatalogRestSearchParams {
 export interface WebsetRowsParams {
   offset?: number;
   limit?: number;
+}
+
+export interface WebsetExportDescriptor {
+  url?: string;
   status?: string;
+  format?: string;
+  webset_id?: string;
+  retry_after?: number;
+}
+
+export interface WebsetResumeParams {
+  max_cost_credits?: number | null;
 }
 
 export interface AutomationRunsParams {
@@ -880,6 +976,214 @@ export function parseClientAppRoutesText(raw: string): ClientAppRouteSpec[] {
   return specs;
 }
 
+export function isTextContentType(contentType?: string): boolean {
+  const clean = (contentType ?? "").split(";")[0].trim();
+  if (!clean) return true;
+  return TEXT_CONTENT_TYPE_RE.test(clean);
+}
+
+export function isNotFoundError(err: unknown): boolean {
+  if (err instanceof ApiClayError) {
+    if (err.isNotFound) return true;
+    if (/^(NOT_OWNER:|SOURCE_UNAVAILABLE:\s*API not found)/i.test(err.message)) return true;
+  }
+  return false;
+}
+
+export function generateWebhookSecret(): string {
+  const bytes = new Uint8Array(32);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+export function normalizeStartDate(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  const match = /^(\d{4}-\d{2}-\d{2})(?:$|[T ])/.exec(trimmed);
+  return match ? match[1] : trimmed;
+}
+
+export function formatUnixTimestampsDeep<T>(value: T): T {
+  const walk = (node: unknown): unknown => {
+    if (Array.isArray(node)) return node.map(walk);
+    if (!node || typeof node !== "object") return node;
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(node as Record<string, unknown>)) {
+      if (USER_DATA_TIMESTAMP_SKIP_KEYS.has(key)) {
+        out[key] = val;
+      } else if (
+        key.endsWith("_at") &&
+        typeof val === "number" &&
+        Number.isFinite(val) &&
+        val >= 1_000_000_000 &&
+        val <= 9_999_999_999
+      ) {
+        out[key] = new Date(val * 1000).toISOString();
+      } else {
+        out[key] = walk(val);
+      }
+    }
+    return out;
+  };
+  return walk(value) as T;
+}
+
+export function parseStringListInput(raw: string): string[] {
+  const trimmed = raw.trim();
+  if (!trimmed) return [];
+  if (trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (Array.isArray(parsed)) {
+        return parsed.map((item) => String(item).trim()).filter(Boolean);
+      }
+    } catch {
+      // Fall through to delimiter split
+    }
+  }
+  return trimmed
+    .split(/[\r\n,]+/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
+export function validateOwnProxyHostname(raw: string): string {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    throw new ApiClayError("INVALID_PROXY_CONFIG", "Proxy hostname is required (expected host:port, without http://).");
+  }
+  if (CONTROL_CHAR_RE.test(trimmed) || /\s/.test(trimmed)) {
+    throw new ApiClayError("INVALID_PROXY_CONFIG", "Proxy hostname must not contain spaces or control characters.");
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
+    throw new ApiClayError("INVALID_PROXY_CONFIG", "Proxy hostname must be host:port without http:// or https://.");
+  }
+  if (trimmed.includes("@") || trimmed.includes("/") || trimmed.includes("?") || trimmed.includes("#")) {
+    throw new ApiClayError(
+      "INVALID_PROXY_CONFIG",
+      "Proxy hostname must be host:port only. Put username and password in their dedicated preferences."
+    );
+  }
+  const lastColon = trimmed.lastIndexOf(":");
+  if (lastColon <= 0 || lastColon === trimmed.length - 1) {
+    throw new ApiClayError("INVALID_PROXY_CONFIG", "Proxy hostname must include a port (for example proxy.example.com:8080).");
+  }
+  const host = trimmed.slice(0, lastColon);
+  const portRaw = trimmed.slice(lastColon + 1);
+  if (!/^\d{1,5}$/.test(portRaw)) {
+    throw new ApiClayError("INVALID_PROXY_CONFIG", "Proxy port must be a number between 1 and 65535.");
+  }
+  const port = Number.parseInt(portRaw, 10);
+  if (port < 1 || port > 65535 || !host) {
+    throw new ApiClayError("INVALID_PROXY_CONFIG", "Proxy port must be between 1 and 65535.");
+  }
+  return `${host.toLowerCase()}:${port}`;
+}
+
+export function inferBinaryExtension(contentType: string): string {
+  const mime = contentType.split(";")[0].trim().toLowerCase();
+  if (mime === "image/png") return "png";
+  if (mime === "image/jpeg") return "jpg";
+  if (mime === "image/gif") return "gif";
+  if (mime === "image/webp") return "webp";
+  if (mime === "application/pdf") return "pdf";
+  return "bin";
+}
+
+export function ownProxyFromPreferences(prefs: Partial<ApiClayPreferences>): OwnProxyCredentials | undefined {
+  const hostname = prefs.proxyHostname?.trim();
+  if (!hostname) return undefined;
+  return {
+    hostname,
+    username: prefs.proxyUsername?.trim() || undefined,
+    password: prefs.proxyPassword || undefined,
+  };
+}
+
+export function buildOwnProxyConfig(creds: OwnProxyCredentials): Record<string, string> {
+  const hostname = validateOwnProxyHostname(creds.hostname);
+  const out: Record<string, string> = { hostname };
+  if (creds.username?.trim()) {
+    out.username = validateHeaderValue("X-Proxy-Config", creds.username.trim());
+  }
+  if (creds.password) {
+    out.password = validateHeaderValue("X-Proxy-Config", creds.password);
+  }
+  return out;
+}
+
+export function attachOwnProxyIfHostMatches(
+  rawProxy: string | Record<string, unknown> | undefined,
+  savedOwnProxy?: OwnProxyCredentials | null,
+  useOwnProxy = false
+): string | Record<string, unknown> | undefined {
+  if (!useOwnProxy) {
+    return rawProxy;
+  }
+  if (!savedOwnProxy?.hostname?.trim()) {
+    throw new ApiClayError(
+      "MISSING_OWN_PROXY",
+      "No own proxy configured. Set Own Proxy Host:Port in Raycast Extension Preferences."
+    );
+  }
+  if (!rawProxy || (typeof rawProxy === "string" && !rawProxy.trim())) {
+    return buildOwnProxyConfig(savedOwnProxy);
+  }
+  const normalized = normalizeProxyConfig(rawProxy).object;
+  if ("apiclay" in normalized) {
+    throw new ApiClayError(
+      "INVALID_PROXY_CONFIG",
+      "Cannot combine an ApiClay managed proxy pool with own-proxy credentials. Clear Proxy Settings JSON or uncheck 'Use my own proxy'."
+    );
+  }
+  const savedHost = validateOwnProxyHostname(savedOwnProxy.hostname);
+  const targetHost = typeof normalized.hostname === "string" ? validateOwnProxyHostname(normalized.hostname) : "";
+  if (targetHost !== savedHost) {
+    throw new ApiClayError(
+      "PROXY_HOST_MISMATCH",
+      `Saved own-proxy credentials only apply to ${savedHost} and will not be sent to a different host.`
+    );
+  }
+  const merged: Record<string, unknown> = { ...normalized, hostname: savedHost };
+  if (!merged.username && savedOwnProxy.username?.trim()) merged.username = savedOwnProxy.username.trim();
+  if (!merged.password && savedOwnProxy.password) merged.password = savedOwnProxy.password;
+  return merged;
+}
+
+export function extractWebsetCounts(raw: Record<string, unknown>): WebsetCountsSummary | undefined {
+  const counts = raw.counts;
+  if (!counts || typeof counts !== "object" || Array.isArray(counts)) {
+    return undefined;
+  }
+  const c = counts as Record<string, unknown>;
+  return {
+    total: typeof c.total === "number" ? c.total : 0,
+    done: typeof c.done === "number" ? c.done : 0,
+    ok: typeof c.ok === "number" ? c.ok : 0,
+    failed: typeof c.failed === "number" ? c.failed : 0,
+    skipped: typeof c.skipped === "number" ? c.skipped : 0,
+  };
+}
+
+export function classifyResourceStatusTone(status: string): "green" | "orange" | "blue" | "red" | "secondary" {
+  const s = status.trim().toLowerCase();
+  if (s === "active" || s === "done" || s === "ok" || s === "succeeded") return "green";
+  if (s === "paused") return "orange";
+  if (s === "running" || s === "queued" || s === "pending" || s === "in_progress") return "blue";
+  if (s === "failed" || s === "cancelled" || s === "canceled" || s === "error") return "red";
+  return "secondary";
+}
+
+function assertNoBodyOnGetOrHead(method: string, body: unknown): void {
+  if (method !== "GET" && method !== "HEAD") return;
+  if (body === undefined || body === null) return;
+  if (typeof body === "string" && body.trim() === "") return;
+  throw new ApiClayError(
+    "BODY_NOT_ALLOWED_FOR_GET",
+    `Request body cannot be sent with ${method}. Choose another HTTP method, or clear the body.`
+  );
+}
+
 export function parseJsonObjectInput(raw: string | undefined, fieldLabel: string): Record<string, unknown> | undefined {
   const trimmed = raw?.trim() ?? "";
   if (!trimmed) {
@@ -889,12 +1193,30 @@ export function parseJsonObjectInput(raw: string | undefined, fieldLabel: string
   try {
     parsed = JSON.parse(trimmed);
   } catch {
-    throw new ApiClayError("INVALID_JSON", `${fieldLabel} must be valid JSON`);
+    throw new ApiClayError(
+      "INVALID_JSON",
+      `${fieldLabel} must be valid JSON. Check for unescaped quotes or line breaks inside string values.`
+    );
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    throw new ApiClayError("INVALID_JSON", `${fieldLabel} must be a JSON object`);
+    throw new ApiClayError("INVALID_JSON", `${fieldLabel} must be a JSON object (for example {"key": "value"}).`);
   }
   return parsed as Record<string, unknown>;
+}
+
+export function parseJsonValueInput(raw: string | undefined, fieldLabel: string): unknown {
+  const trimmed = raw?.trim() ?? "";
+  if (!trimmed) {
+    return undefined;
+  }
+  try {
+    return JSON.parse(trimmed);
+  } catch {
+    throw new ApiClayError(
+      "INVALID_JSON",
+      `${fieldLabel} must be valid JSON. Check for unescaped quotes or line breaks inside string values.`
+    );
+  }
 }
 
 export function buildGatewayUrl(
@@ -944,8 +1266,32 @@ export function buildControlHeaders(
   if (options.renderMode && options.renderMode.trim() !== "") {
     headers["X-ApiClay-Render"] = validateHeaderValue("X-ApiClay-Render", options.renderMode.trim());
   }
+  if (options.browserEngine && options.browserEngine.trim() !== "") {
+    const engine = options.browserEngine.trim().toLowerCase();
+    if (engine !== "auto") {
+      throw new ApiClayError("INVALID_BROWSER_ENGINE", 'browserEngine must be "auto"');
+    }
+    headers["X-ApiClay-Browser"] = engine;
+  }
   if (options.waitUntil && options.waitUntil.trim() !== "") {
     headers["X-ApiClay-Wait-Until"] = validateWaitUntil(options.waitUntil);
+  }
+  if (options.evalJs && options.evalJs.trim() !== "") {
+    headers["X-ApiClay-Eval"] = validateHeaderValue("X-ApiClay-Eval", options.evalJs.trim());
+  }
+  if (options.interceptUrl && options.interceptUrl.trim() !== "") {
+    headers["X-ApiClay-Intercept-Url"] = validateHeaderValue("X-ApiClay-Intercept-Url", options.interceptUrl.trim());
+  }
+  if (options.extractSpec !== undefined && options.extractSpec !== "") {
+    const specObj =
+      typeof options.extractSpec === "string"
+        ? parseJsonObjectInput(options.extractSpec, "X-ApiClay-Extract")
+        : options.extractSpec;
+    if (specObj && typeof specObj === "object" && !Array.isArray(specObj)) {
+      headers["X-ApiClay-Extract"] = validateHeaderValue("X-ApiClay-Extract", JSON.stringify(specObj));
+    } else if (specObj !== undefined) {
+      throw new ApiClayError("INVALID_EXTRACT_SPEC", "X-ApiClay-Extract must be a JSON object");
+    }
   }
   if (options.proxyConfig !== undefined && options.proxyConfig !== "") {
     headers["X-Proxy-Config"] = normalizeProxyConfig(options.proxyConfig).jsonString;
@@ -1031,16 +1377,27 @@ export function parseMcpToolResponse<T>(rpc: McpRpcResponse<McpToolResult>): T {
   }
 
   if (toolResult.isError) {
-    const errObj =
-      parsedPayload && typeof parsedPayload === "object" && "error" in parsedPayload
-        ? (parsedPayload as { error?: { code?: string; message?: string } }).error
+    const payloadObj =
+      parsedPayload && typeof parsedPayload === "object" && !Array.isArray(parsedPayload)
+        ? (parsedPayload as Record<string, unknown>)
         : undefined;
-    throw new ApiClayError(
-      errObj?.code ?? "MCP_TOOL_ERROR",
-      errObj?.message ?? (typeof parsedPayload === "string" ? parsedPayload : "MCP tool call failed"),
-      0,
-      parsedPayload
-    );
+    const rawError = payloadObj?.error;
+    const errObj =
+      rawError && typeof rawError === "object" && !Array.isArray(rawError)
+        ? (rawError as Record<string, unknown>)
+        : undefined;
+    const code =
+      (typeof errObj?.code === "string" && errObj.code.trim() ? errObj.code.trim() : undefined) ??
+      (typeof payloadObj?.code === "string" && payloadObj.code.trim() ? payloadObj.code.trim() : undefined) ??
+      (typeof rawError === "string" && rawError.trim() && !/\s/.test(rawError.trim()) ? rawError.trim() : undefined) ??
+      "MCP_TOOL_ERROR";
+    const message =
+      (typeof errObj?.message === "string" && errObj.message.trim() ? errObj.message : undefined) ??
+      (typeof payloadObj?.message === "string" && payloadObj.message.trim() ? payloadObj.message : undefined) ??
+      (typeof rawError === "string" && rawError.trim() ? rawError : undefined) ??
+      (typeof parsedPayload === "string" && parsedPayload.trim().length > 0 ? parsedPayload : undefined) ??
+      "MCP tool call failed";
+    throw new ApiClayError(code, message, 0, parsedPayload);
   }
 
   return parsedPayload as T;
@@ -1097,12 +1454,20 @@ export class ApiClayClient {
     return this.baseUrl;
   }
 
-  private async executeFetch(url: string, init: RequestInit): Promise<Response> {
+  private async fetchWithTimeout<T>(
+    url: string,
+    init: RequestInit,
+    consume: (res: Response) => Promise<T>
+  ): Promise<T> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
-      return await this.fetchImpl(url, { ...init, signal: controller.signal });
+      const res = await this.fetchImpl(url, { ...init, redirect: "manual", signal: controller.signal });
+      return await consume(res);
     } catch (err) {
+      if (err instanceof ApiClayError) {
+        throw err;
+      }
       if (err instanceof Error && err.name === "AbortError") {
         throw new ApiClayError("REQUEST_TIMEOUT", `Request timed out after ${this.timeoutMs} ms`);
       }
@@ -1114,35 +1479,61 @@ export class ApiClayClient {
 
   private async mcpRpc<T>(method: string, params?: Record<string, unknown>): Promise<McpRpcResponse<T>> {
     const rpcBody = buildMcpRequest(method, params, this.nextRpcId++);
-    const res = await this.executeFetch(buildMcpUrl(this.baseUrl, this.allowInsecureLocalhost), {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${this.apiKey}`,
-        "Content-Type": "application/json",
-        Accept: "application/json",
-        "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
+    const { res, rawText } = await this.fetchWithTimeout(
+      buildMcpUrl(this.baseUrl, this.allowInsecureLocalhost),
+      {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${this.apiKey}`,
+          "Content-Type": "application/json",
+          Accept: "application/json",
+          "MCP-Protocol-Version": MCP_PROTOCOL_VERSION,
+        },
+        body: JSON.stringify(rpcBody),
       },
-      body: JSON.stringify(rpcBody),
-    });
-
-    const rawText = await res.text();
+      async (response) => ({ res: response, rawText: await response.text() })
+    );
     let parsed: McpRpcResponse<T>;
     try {
       parsed = JSON.parse(rawText) as McpRpcResponse<T>;
     } catch {
+      const isAuth = res.status === 401;
       throw new ApiClayError(
-        res.status === 401 ? "AUTH_FAILED" : "MCP_HTTP_ERROR",
-        rawText || `MCP request failed with HTTP ${res.status}`,
+        isAuth ? "AUTH_FAILED" : "MCP_HTTP_ERROR",
+        isAuth
+          ? `ApiClay rejected your API key (HTTP ${res.status}). Check your API key in Raycast Extension Preferences.`
+          : rawText || `MCP request failed with HTTP ${res.status}`,
         res.status
       );
     }
-    if (!res.ok && !parsed.error) {
-      throw new ApiClayError(
-        res.status === 401 ? "AUTH_FAILED" : "MCP_HTTP_ERROR",
-        `MCP request failed with HTTP ${res.status}`,
-        res.status,
-        parsed
-      );
+    const hasRpcErrorObject = Boolean(parsed && typeof parsed === "object" && parsed.error && typeof parsed.error === "object");
+    if (!res.ok && !hasRpcErrorObject) {
+      const errObj = parsed as unknown as { error?: string; code?: string; message?: string };
+      const ownCode = typeof errObj.code === "string" && errObj.code === errObj.error ? errObj.code : undefined;
+      if (ownCode === "AUTH_FAILED" || res.status === 401) {
+        throw new ApiClayError(
+          "AUTH_FAILED",
+          `ApiClay rejected your API key (HTTP ${res.status})${errObj.message ? `: ${errObj.message}` : ". Check your API key in Raycast Extension Preferences."}`,
+          res.status,
+          parsed
+        );
+      }
+      if (ownCode === "INSUFFICIENT_BALANCE" || res.status === 402) {
+        throw new ApiClayError(
+          "INSUFFICIENT_BALANCE",
+          `Your ApiClay account does not have enough credits (HTTP 402)${errObj.message ? `: ${errObj.message}` : ". Add credits at https://apiclay.com/dashboard."}`,
+          res.status,
+          parsed
+        );
+      }
+      const errMsg =
+        typeof errObj.message === "string" && errObj.message.trim()
+          ? errObj.message
+          : `MCP request failed with HTTP ${res.status}`;
+      const errCode =
+        ownCode ??
+        (typeof errObj.error === "string" && errObj.error.trim() ? errObj.error : "MCP_HTTP_ERROR");
+      throw new ApiClayError(errCode, errMsg, res.status, parsed);
     }
     return parsed;
   }
@@ -1206,7 +1597,10 @@ export class ApiClayClient {
       mergedHeaders["X-ApiClay-Async"] = "true";
     }
     if (Object.keys(mergedHeaders).length > 0) args.headers = mergedHeaders;
-    if (params.body !== undefined) args.body = validateMcpBodyObject(params.body);
+    if (params.body !== undefined) {
+      assertNoBodyOnGetOrHead(method, params.body);
+      args.body = validateMcpBodyObject(params.body);
+    }
     const rpc = await this.mcpRpc<McpToolResult>("tools/call", {
       name: "apiclay_call_api",
       arguments: args,
@@ -1226,6 +1620,23 @@ export class ApiClayClient {
       arguments: args,
     });
     return parseMcpToolResponse<ClientAppsListOutput>(rpc);
+  }
+
+  async listAllClientApps(maxPages = 20): Promise<{ apps: ClientAppOut[]; credits_left?: number }> {
+    const apps: ClientAppOut[] = [];
+    const seenCursors = new Set<string>();
+    let cursor: string | undefined;
+    let creditsLeft: number | undefined;
+    for (let page = 0; page < maxPages; page++) {
+      const res = await this.listClientApps(cursor ? { cursor } : {});
+      if (res.credits_left !== undefined) creditsLeft = res.credits_left;
+      if (Array.isArray(res.apps)) apps.push(...res.apps);
+      const next = res.next_cursor?.trim();
+      if (!next || seenCursors.has(next)) break;
+      seenCursors.add(next);
+      cursor = next;
+    }
+    return { apps, credits_left: creditsLeft };
   }
 
   async createClientApp(params: ClientAppCreateParams): Promise<ClientAppCreateOutput> {
@@ -1306,7 +1717,10 @@ export class ApiClayClient {
     const args: Record<string, unknown> = { app_id: appId, vendor: safeVendor, path: safePath, method };
     const normalizedQuery = normalizeMcpQuery(params.query);
     if (normalizedQuery) args.query = normalizedQuery;
-    if (params.body !== undefined) args.body = validateMcpBodyObject(params.body);
+    if (params.body !== undefined) {
+      assertNoBodyOnGetOrHead(method, params.body);
+      args.body = validateMcpBodyObject(params.body);
+    }
     const rpc = await this.mcpRpc<McpToolResult>("tools/call", {
       name: "apiclay_client_app_call",
       arguments: args,
@@ -1316,6 +1730,7 @@ export class ApiClayClient {
 
   async callRoute<T = unknown>(options: CallRouteOptions): Promise<GatewayResponse<T>> {
     const method = validateMethod(options.method);
+    assertNoBodyOnGetOrHead(method, options.body);
     const url = buildGatewayUrl(this.baseUrl, options.vendor, options.path, options.query, this.allowInsecureLocalhost);
     const headers: Record<string, string> = {
       Authorization: `Bearer ${this.apiKey}`,
@@ -1324,16 +1739,26 @@ export class ApiClayClient {
     if (options.headers) {
       for (const [k, v] of Object.entries(options.headers)) {
         if (FORBIDDEN_CALLER_HEADERS.has(k.toLowerCase())) continue;
-        headers[k] = validateHeaderValue(k, v);
+        setHeaderCaseInsensitive(headers, k, validateHeaderValue(k, v));
       }
     }
     let body: string | undefined;
-    if (options.body !== undefined && method !== "GET") {
-      headers["Content-Type"] = headers["Content-Type"] ?? "application/json";
+    if (
+      method !== "GET" &&
+      method !== "HEAD" &&
+      options.body !== undefined &&
+      options.body !== null &&
+      !(typeof options.body === "string" && options.body.trim() === "")
+    ) {
+      if (!Object.keys(headers).some((k) => k.toLowerCase() === "content-type")) {
+        headers["Content-Type"] = "application/json";
+      }
       body = typeof options.body === "string" ? options.body : JSON.stringify(options.body);
     }
-    const res = await this.executeFetch(url, { method, headers, body });
-    return this.toGatewayResponse<T>(res);
+    const requestPath = new URL(url).pathname;
+    return this.fetchWithTimeout(url, { method, headers, body }, (res) =>
+      this.toGatewayResponse<T>(res, requestPath, method)
+    );
   }
 
   async extractUrl<T = unknown>(options: ExtractUrlOptions): Promise<GatewayResponse<T>> {
@@ -1344,13 +1769,18 @@ export class ApiClayClient {
         htmlFormat: options.htmlFormat,
         htmlSelector: options.htmlSelector,
         renderMode: options.renderMode,
+        browserEngine: options.browserEngine,
         waitUntil: options.waitUntil,
+        evalJs: options.evalJs,
+        interceptUrl: options.interceptUrl,
+        extractSpec: options.extractSpec,
         proxyConfig: options.proxyConfig,
         requestId: options.requestId,
       }),
     };
-    const res = await this.executeFetch(url, { method: "GET", headers });
-    return this.toGatewayResponse<T>(res);
+    return this.fetchWithTimeout(url, { method: "GET", headers }, (res) =>
+      this.toGatewayResponse<T>(res, EXTRACT_ROUTE_PATH, "GET")
+    );
   }
 
   async extractBatch(options: BatchExtractOptions): Promise<{
@@ -1374,21 +1804,65 @@ export class ApiClayClient {
     const payload: Record<string, unknown> = { urls: safeUrls, proxy: proxyObj };
     if (options.outputMode?.trim()) payload.output_mode = options.outputMode.trim();
     if (options.renderMode?.trim()) payload.render_mode = options.renderMode.trim();
+    if (options.browserEngine?.trim()) {
+      const engine = options.browserEngine.trim().toLowerCase();
+      if (engine !== "auto") {
+        throw new ApiClayError("INVALID_BROWSER_ENGINE", 'browserEngine must be "auto"');
+      }
+      payload.browser_engine = engine;
+    }
     if (options.waitUntil?.trim()) payload.wait_until = validateWaitUntil(options.waitUntil);
     if (options.htmlSelector?.trim()) {
       payload.html_selector = validateHeaderValue("X-ApiClay-Html-Selector", options.htmlSelector.trim());
     }
     if (options.evalJs?.trim()) payload.eval_js = options.evalJs;
     if (options.interceptUrl?.trim()) payload.intercept_url = options.interceptUrl;
+    if (options.extractSpec !== undefined && options.extractSpec !== "") {
+      const specObj =
+        typeof options.extractSpec === "string"
+          ? parseJsonObjectInput(options.extractSpec, "extractSpec")
+          : options.extractSpec;
+      if (specObj && typeof specObj === "object" && !Array.isArray(specObj)) {
+        payload.extract = specObj;
+      } else if (specObj !== undefined) {
+        throw new ApiClayError("INVALID_EXTRACT_SPEC", "extractSpec must be a JSON object");
+      }
+    }
 
-    const res = await this.executeFetch(`${this.baseUrl}${EXTRACT_ROUTE_PATH}`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(payload),
-    });
-    const rawText = await res.text();
+    const { res, rawText } = await this.fetchWithTimeout(
+      `${this.baseUrl}${EXTRACT_ROUTE_PATH}`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+      },
+      async (response) => ({ res: response, rawText: await response.text() })
+    );
     if (!res.ok) {
-      throw new ApiClayError(`HTTP_${res.status}`, rawText || `Batch extract failed (${res.status})`, res.status);
+      let parsed: { error?: string; code?: string; message?: string } | undefined;
+      try {
+        const obj = JSON.parse(rawText) as unknown;
+        if (obj && typeof obj === "object" && !Array.isArray(obj)) {
+          parsed = obj as { error?: string; code?: string; message?: string };
+        }
+      } catch {
+        // Keep rawText fallback
+      }
+      const ownCode =
+        typeof parsed?.code === "string" && parsed.code === parsed.error ? parsed.code : undefined;
+      const msg = parsed?.message ?? (rawText || `Batch extract failed (${res.status})`);
+      if (ownCode === "AUTH_FAILED" || res.status === 401) {
+        throw new ApiClayError("AUTH_FAILED", `ApiClay rejected your API key (HTTP ${res.status}): ${msg}`, res.status, parsed);
+      }
+      if (ownCode === "INSUFFICIENT_BALANCE" || res.status === 402) {
+        throw new ApiClayError(
+          "INSUFFICIENT_BALANCE",
+          `Your ApiClay account does not have enough credits (HTTP 402): ${msg}`,
+          res.status,
+          parsed
+        );
+      }
+      throw new ApiClayError(ownCode ?? parsed?.code ?? parsed?.error ?? `HTTP_${res.status}`, msg, res.status, parsed);
     }
     return {
       status: res.status,
@@ -1522,19 +1996,68 @@ export class ApiClayClient {
       headers["Content-Type"] = options.contentType ?? "application/json";
       body = typeof options.body === "string" ? options.body : JSON.stringify(options.body);
     }
-    const res = await this.executeFetch(url.toString(), { method, headers, body });
-    return this.toGatewayResponse<T>(res);
+    return this.fetchWithTimeout(url.toString(), { method, headers, body }, (res) =>
+      this.toGatewayResponse<T>(res, bridgePath, method)
+    );
+  }
+
+  async getAsyncRun<T = Record<string, unknown>>(runId: string): Promise<GatewayResponse<T>> {
+    const safeRunId = validateBridgeId(runId, "run_id");
+    return this.restBridgeRequest<T>("GET", `/v1/api/apiclay/runs/${safeRunId}`);
+  }
+
+  async cancelAsyncRun<T = Record<string, unknown>>(
+    runId: string,
+    options: { onlyApproving?: boolean } = {}
+  ): Promise<GatewayResponse<T>> {
+    const safeRunId = validateBridgeId(runId, "run_id");
+    return this.restBridgeRequest<T>("DELETE", `/v1/api/apiclay/runs/${safeRunId}`, {
+      query: options.onlyApproving ? { only_approving: "true" } : undefined,
+    });
+  }
+
+  async approveAsyncRun<T = Record<string, unknown>>(
+    runId: string,
+    inputs?: Record<string, unknown>
+  ): Promise<GatewayResponse<T>> {
+    const safeRunId = validateBridgeId(runId, "run_id");
+    const body = inputs !== undefined ? validateMcpBodyObject(inputs) : undefined;
+    return this.restBridgeRequest<T>("POST", `/v1/api/apiclay/runs/${safeRunId}/approve`, { body });
   }
 
   async getAccountStatus<T = Record<string, unknown>>(params: AccountStatusParams = {}): Promise<GatewayResponse<T>> {
-    const query: Record<string, string | undefined> = {};
+    const query: Record<string, string | number | undefined> = {};
     if (params.tz?.trim()) query.tz = params.tz.trim();
     if (params.include_analytics !== undefined) query.include_analytics = params.include_analytics ? "true" : "false";
+    if (params.days !== undefined) query.days = assertFiniteNumber(params.days, "days", true);
+    if (params.start_date?.trim()) {
+      const normalized = normalizeStartDate(params.start_date);
+      if (normalized) query.start_date = normalized;
+    }
     return this.restBridgeRequest<T>("GET", "/v1/account/status", { query });
   }
 
-  async getPricingCatalog<T = Record<string, unknown>>(): Promise<GatewayResponse<T>> {
-    return this.restBridgeRequest<T>("GET", "/v1/pricing/catalog");
+  async getPricingCatalog<T = Record<string, unknown>>(params: PricingCatalogParams = {}): Promise<GatewayResponse<T>> {
+    const res = await this.restBridgeRequest<T>("GET", "/v1/pricing/catalog");
+    const country = params.country?.trim().toUpperCase();
+    if (country && res.data && typeof res.data === "object" && !Array.isArray(res.data)) {
+      const record = res.data as Record<string, unknown>;
+      if (Array.isArray(record.options)) {
+        const filtered = record.options.filter((opt) => {
+          if (!opt || typeof opt !== "object") return true;
+          const item = opt as Record<string, unknown>;
+          const itemCountry = typeof item.country === "string" ? item.country.trim().toUpperCase() : undefined;
+          const countries = Array.isArray(item.countries)
+            ? item.countries.map((c) => String(c).trim().toUpperCase())
+            : undefined;
+          if (itemCountry) return itemCountry === country;
+          if (countries && countries.length > 0) return countries.includes(country);
+          return true;
+        });
+        return { ...res, data: { ...record, options: filtered, filtered_country: country } as T };
+      }
+    }
+    return res;
   }
 
   async searchCatalogRest(params: CatalogRestSearchParams = {}): Promise<GatewayResponse<McpSearchOutput>> {
@@ -1572,6 +2095,45 @@ export class ApiClayClient {
     if (params.alert_on_failure !== undefined) body.alert_on_failure = Boolean(params.alert_on_failure);
     if (params.save_run_history !== undefined) body.save_run_history = Boolean(params.save_run_history);
     return this.restBridgeRequest<T>("PUT", `/v1/monitors/${safeId}`, { body });
+  }
+
+  async restSetMonitorActive<T = Record<string, unknown>>(
+    monitorId: string,
+    active: boolean
+  ): Promise<GatewayResponse<T>> {
+    const safeId = validateBridgeId(monitorId, "monitor_id");
+    const existingRes = await this.restGetMonitor<Record<string, unknown>>(safeId);
+    const raw = existingRes.data;
+    const source =
+      raw && typeof raw === "object" && raw.monitor && typeof raw.monitor === "object"
+        ? (raw.monitor as Record<string, unknown>)
+        : raw;
+    if (!source || typeof source !== "object") {
+      throw new ApiClayError("INVALID_MONITOR", "Could not read existing monitor configuration");
+    }
+    const payload: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(source)) {
+      if (MONITOR_READ_ONLY_KEYS.has(k) || v === undefined) continue;
+      if (k === "webhook" && v && typeof v === "object" && !Array.isArray(v)) {
+        const hook = { ...(v as Record<string, unknown>) };
+        delete hook.secret_set;
+        if (!hook.secret) delete hook.secret;
+        payload.webhook = hook;
+      } else {
+        payload[k] = v;
+      }
+    }
+    payload.active = Boolean(active);
+    return this.restBridgeRequest<T>("PUT", `/v1/monitors/${safeId}`, { body: payload });
+  }
+
+  async restGetMonitorIfFound<T = Record<string, unknown>>(monitorId: string): Promise<GatewayResponse<T> | null> {
+    try {
+      return await this.restGetMonitor<T>(monitorId);
+    } catch (err) {
+      if (isNotFoundError(err)) return null;
+      throw err;
+    }
   }
 
   async restDeleteMonitor<T = Record<string, unknown>>(monitorId: string): Promise<GatewayResponse<T>> {
@@ -1615,22 +2177,47 @@ export class ApiClayClient {
     const query: Record<string, string | number | undefined> = {};
     if (params.offset !== undefined) query.offset = assertFiniteNumber(params.offset, "offset", true);
     if (params.limit !== undefined) query.limit = assertFiniteNumber(params.limit, "limit", true);
-    if (params.status?.trim()) query.status = params.status.trim();
     return this.restBridgeRequest<T>("GET", `/v1/websets/${safeId}/rows`, { query });
   }
 
-  async restExportWebset(websetId: string, format: WebsetExportFormat | string): Promise<GatewayResponse<string>> {
+  async restExportWebset<T = WebsetExportDescriptor>(
+    websetId: string,
+    format: WebsetExportFormat | string
+  ): Promise<GatewayResponse<T>> {
     const safeId = validateBridgeId(websetId, "webset_id");
     const safeFormat = validateSafeUrlSegment(format, "INVALID_EXPORT", "export format");
-    return this.restBridgeRequest<string>("GET", `/v1/websets/${safeId}/export.${encodeURIComponent(safeFormat)}`);
+    const res = await this.restBridgeRequest<T>(
+      "GET",
+      `/v1/websets/${safeId}/export.${encodeURIComponent(safeFormat)}`
+    );
+    const retryHeader = res.headers["retry-after"];
+    if (retryHeader && res.data && typeof res.data === "object" && !Array.isArray(res.data)) {
+      const parsedRetry = Number.parseInt(retryHeader, 10);
+      const record = res.data as Record<string, unknown>;
+      if (Number.isFinite(parsedRetry) && parsedRetry > 0 && record.retry_after === undefined) {
+        return { ...res, data: { ...record, retry_after: parsedRetry } as T };
+      }
+    }
+    return res;
   }
 
   async restPauseWebset<T = Record<string, unknown>>(websetId: string): Promise<GatewayResponse<T>> {
     return this.restBridgeRequest<T>("POST", `/v1/websets/${validateBridgeId(websetId, "webset_id")}/pause`);
   }
 
-  async restResumeWebset<T = Record<string, unknown>>(websetId: string): Promise<GatewayResponse<T>> {
-    return this.restBridgeRequest<T>("POST", `/v1/websets/${validateBridgeId(websetId, "webset_id")}/resume`);
+  async restResumeWebset<T = Record<string, unknown>>(
+    websetId: string,
+    params?: WebsetResumeParams
+  ): Promise<GatewayResponse<T>> {
+    const safeId = validateBridgeId(websetId, "webset_id");
+    let body: Record<string, unknown> | undefined;
+    if (params && params.max_cost_credits !== undefined) {
+      if (params.max_cost_credits !== null) {
+        assertFiniteNumber(params.max_cost_credits, "max_cost_credits");
+      }
+      body = { max_cost_credits: params.max_cost_credits };
+    }
+    return this.restBridgeRequest<T>("POST", `/v1/websets/${safeId}/resume`, { body });
   }
 
   async restCancelWebset<T = Record<string, unknown>>(websetId: string): Promise<GatewayResponse<T>> {
@@ -1650,7 +2237,18 @@ export class ApiClayClient {
   }
 
   async restCreateApi<T = Record<string, unknown>>(params: ApiListingCreateParams): Promise<GatewayResponse<T>> {
-    return this.restBridgeRequest<T>("POST", "/v1/apis", { body: this.validateApiCreatePayload(params) });
+    const res = await this.restBridgeRequest<T>("POST", "/v1/apis", { body: this.validateApiCreatePayload(params) });
+    if (res.data && typeof res.data === "object" && !Array.isArray(res.data)) {
+      return {
+        ...res,
+        data: {
+          status: params.status,
+          is_active: params.is_active,
+          ...(res.data as Record<string, unknown>),
+        } as T,
+      };
+    }
+    return res;
   }
 
   async restListAutomations<T = Record<string, unknown>>(): Promise<GatewayResponse<T>> {
@@ -1761,11 +2359,106 @@ export class ApiClayClient {
     return out;
   }
 
-  private async toGatewayResponse<T>(res: Response): Promise<GatewayResponse<T>> {
-    const rawText = await res.text();
+  private async readBoundedBinary(res: Response, maxBytes = MAX_INLINE_BINARY_BYTES): Promise<Uint8Array> {
+    const contentLengthHeader = res.headers.get("content-length");
+    if (contentLengthHeader) {
+      const declared = Number.parseInt(contentLengthHeader, 10);
+      if (Number.isFinite(declared) && declared > maxBytes) {
+        try {
+          await res.body?.cancel();
+        } catch {
+          // Ignore stream cancel errors
+        }
+        throw new ApiClayError(
+          "BINARY_TOO_LARGE",
+          `Binary response (${declared.toLocaleString()} bytes) exceeds the ${maxBytes.toLocaleString()}-byte inline limit.`,
+          res.status
+        );
+      }
+    }
+
+    if (res.body && typeof res.body.getReader === "function") {
+      const reader = res.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let total = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (!value) continue;
+          total += value.byteLength;
+          if (total > maxBytes) {
+            try {
+              await reader.cancel();
+            } catch {
+              // Ignore stream cancel errors so BINARY_TOO_LARGE is preserved
+            }
+            throw new ApiClayError(
+              "BINARY_TOO_LARGE",
+              `Binary response exceeds the ${maxBytes.toLocaleString()}-byte inline limit.`,
+              res.status
+            );
+          }
+          chunks.push(value);
+        }
+      } finally {
+        try {
+          reader.releaseLock();
+        } catch {
+          // Ignore lock release errors
+        }
+      }
+      const out = new Uint8Array(total);
+      let offset = 0;
+      for (const chunk of chunks) {
+        out.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      return out;
+    }
+
+    const buffer = new Uint8Array(await res.arrayBuffer());
+    if (buffer.byteLength > maxBytes) {
+      throw new ApiClayError(
+        "BINARY_TOO_LARGE",
+        `Binary response (${buffer.byteLength.toLocaleString()} bytes) exceeds the ${maxBytes.toLocaleString()}-byte inline limit.`,
+        res.status
+      );
+    }
+    return buffer;
+  }
+
+  private async toGatewayResponse<T>(
+    res: Response,
+    requestPath = "",
+    method = "GET"
+  ): Promise<GatewayResponse<T>> {
     const responseHeaders = headersToRecord(res.headers);
     const contentType = res.headers.get("content-type") ?? "";
     const billing = extractResponseBillingHeaders(responseHeaders);
+    const textResponse = isTextContentType(contentType);
+
+    if (res.ok && method !== "HEAD" && res.status !== 204 && res.status !== 205 && !textResponse) {
+      const buffer = await this.readBoundedBinary(res);
+      return {
+        status: res.status,
+        ok: res.ok,
+        contentType,
+        headers: responseHeaders,
+        billing,
+        data: {
+          binary: true,
+          content_type: contentType,
+          byte_length: buffer.byteLength,
+        } as T,
+        rawText: "",
+        isBinary: true,
+        byteLength: buffer.byteLength,
+        binaryData: buffer,
+      };
+    }
+
+    const rawText = method === "HEAD" ? "" : await res.text();
     let data: unknown = rawText;
     if (contentType.toLowerCase().includes("json") && rawText.trim().length > 0) {
       try {
@@ -1776,17 +2469,59 @@ export class ApiClayClient {
     }
     if (!res.ok) {
       const errObj =
-        data && typeof data === "object"
+        data && typeof data === "object" && !Array.isArray(data)
           ? (data as { code?: string; error?: string; message?: string })
           : undefined;
+      const ownCode =
+        errObj && typeof errObj.code === "string" && errObj.code === errObj.error ? errObj.code : undefined;
+      const isCalledApi = requestPath.startsWith("/v1/api/") && !requestPath.startsWith("/v1/api/apiclay/");
+      const rawMessage = errObj?.message ?? (rawText || `Request failed with HTTP ${res.status}`);
+
+      if (ownCode === "AUTH_FAILED" || (!isCalledApi && res.status === 401)) {
+        throw new ApiClayError(
+          "AUTH_FAILED",
+          `ApiClay rejected your API key (HTTP ${res.status}): ${rawMessage}`,
+          res.status,
+          data
+        );
+      }
+      if (ownCode === "INSUFFICIENT_BALANCE" || (!isCalledApi && res.status === 402)) {
+        throw new ApiClayError(
+          "INSUFFICIENT_BALANCE",
+          `Your ApiClay account does not have enough credits (HTTP 402): ${rawMessage}`,
+          res.status,
+          data
+        );
+      }
+      if (isCalledApi && !ownCode && (res.status === 401 || res.status === 402)) {
+        throw new ApiClayError(
+          `UPSTREAM_HTTP_${res.status}`,
+          `The API you called answered with HTTP ${res.status} (not from your ApiClay account): ${rawMessage}`,
+          res.status,
+          data,
+          { isUpstreamError: true }
+        );
+      }
+
+      const isResourceNotFound = res.status === 404 && !errObj?.code;
       throw new ApiClayError(
-        errObj?.code ?? errObj?.error ?? `HTTP_${res.status}`,
-        errObj?.message ?? (rawText || `Gateway returned HTTP ${res.status}`),
+        ownCode ?? errObj?.code ?? errObj?.error ?? `HTTP_${res.status}`,
+        rawMessage,
         res.status,
-        data
+        data,
+        { isNotFound: isResourceNotFound }
       );
     }
-    return { status: res.status, ok: res.ok, contentType, headers: responseHeaders, billing, data: data as T, rawText };
+    return {
+      status: res.status,
+      ok: res.ok,
+      contentType,
+      headers: responseHeaders,
+      billing,
+      data: data as T,
+      rawText,
+      isBinary: false,
+    };
   }
 }
 
@@ -1800,26 +2535,47 @@ export interface SnippetOptions extends ControlHeaderOptions {
   path: string;
   method?: HttpMethod | string;
   query?: Record<string, string | number | boolean>;
+  headers?: Record<string, string>;
   body?: unknown;
   appId?: string;
+}
+
+function mergeSnippetHeaders(options: SnippetOptions): Record<string, string> {
+  const merged: Record<string, string> = { ...buildControlHeaders(options, "route") };
+  if (options.headers) {
+    for (const [k, v] of Object.entries(options.headers)) {
+      if (FORBIDDEN_CALLER_HEADERS.has(k.toLowerCase())) continue;
+      setHeaderCaseInsensitive(merged, k, validateHeaderValue(k, v));
+    }
+  }
+  return merged;
 }
 
 export function generateCurlSnippet(options: SnippetOptions): string {
   const method = validateMethod(options.method);
   const fullUrl = buildGatewayUrl(options.baseUrl ?? DEFAULT_BASE_URL, options.vendor, options.path, options.query);
-  const controlHeaders = buildControlHeaders(options, "route");
+  const mergedHeaders = mergeSnippetHeaders(options);
 
   const lines: string[] = [
     `curl -X ${method} ${shellQuote(fullUrl)} \\`,
     '  -H "Authorization: Bearer ${APICLAY_API_KEY}"',
   ];
-  for (const [k, v] of Object.entries(controlHeaders)) {
+  for (const [k, v] of Object.entries(mergedHeaders)) {
     lines[lines.length - 1] += " \\";
     lines.push(`  -H ${shellQuote(`${k}: ${v}`)}`);
   }
-  if (method !== "GET" && options.body !== undefined) {
+  const hasContentType = Object.keys(mergedHeaders).some((k) => k.toLowerCase() === "content-type");
+  if (
+    method !== "GET" &&
+    method !== "HEAD" &&
+    options.body !== undefined &&
+    options.body !== null &&
+    !(typeof options.body === "string" && options.body.trim() === "")
+  ) {
     lines[lines.length - 1] += " \\";
-    lines.push("  -H 'Content-Type: application/json' \\");
+    if (!hasContentType) {
+      lines.push("  -H 'Content-Type: application/json' \\");
+    }
     const bodyText = typeof options.body === "string" ? options.body : JSON.stringify(options.body);
     lines.push(`  -d ${shellQuote(bodyText)}`);
   }
@@ -1857,13 +2613,14 @@ export function generateExtractCurlSnippet(options: {
 export function generateJavaScriptSnippet(options: SnippetOptions, typescript = false): string {
   const method = validateMethod(options.method);
   const fullUrl = buildGatewayUrl(options.baseUrl ?? DEFAULT_BASE_URL, options.vendor, options.path, options.query);
-  const controlHeaders = buildControlHeaders(options, "route");
+  const mergedHeaders = mergeSnippetHeaders(options);
 
   const headerLines = ['    Authorization: `Bearer ${apiKey}`'];
-  if (method !== "GET" && options.body !== undefined) {
+  const hasContentType = Object.keys(mergedHeaders).some((k) => k.toLowerCase() === "content-type");
+  if (method !== "GET" && method !== "HEAD" && options.body !== undefined && !hasContentType) {
     headerLines.push('    "Content-Type": "application/json"');
   }
-  for (const [k, v] of Object.entries(controlHeaders)) {
+  for (const [k, v] of Object.entries(mergedHeaders)) {
     headerLines.push(`    ${JSON.stringify(k)}: ${JSON.stringify(v)}`);
   }
 
@@ -1892,7 +2649,7 @@ export function generateJavaScriptSnippet(options: SnippetOptions, typescript = 
 export function generatePythonSnippet(options: SnippetOptions): string {
   const method = validateMethod(options.method);
   const baseRouteUrl = buildGatewayUrl(options.baseUrl ?? DEFAULT_BASE_URL, options.vendor, options.path);
-  const controlHeaders = buildControlHeaders(options, "route");
+  const mergedHeaders = mergeSnippetHeaders(options);
 
   const lines: string[] = [
     "import os",
@@ -1903,7 +2660,7 @@ export function generatePythonSnippet(options: SnippetOptions): string {
     "headers = {",
     '    "Authorization": f"Bearer {api_key}",',
   ];
-  for (const [k, v] of Object.entries(controlHeaders)) {
+  for (const [k, v] of Object.entries(mergedHeaders)) {
     lines.push(`    ${JSON.stringify(k)}: ${JSON.stringify(v)},`);
   }
   lines.push("}");
@@ -2030,16 +2787,34 @@ export function formatGatewayResultMarkdown(res: GatewayResponse<unknown>, label
   if (res.billing.proxyFee) billingParts.push(`Proxy: \`${res.billing.proxyFee}\` cr`);
   if (res.billing.dataBytes) billingParts.push(`Bytes: \`${res.billing.dataBytes}\``);
 
+  const headerLines = [`## ${label}`, "", `**HTTP ${res.status}** · \`${res.contentType || "unknown"}\``];
+  if (billingParts.length > 0) {
+    headerLines.push("", billingParts.join(" · "));
+  }
+  headerLines.push("", "---", "");
+
+  if (res.isBinary) {
+    const bytes = res.byteLength ?? res.binaryData?.byteLength ?? 0;
+    const mime = res.contentType.split(";")[0].trim().toLowerCase() || "application/octet-stream";
+    headerLines.push(`Binary response received: \`${mime}\` (${bytes.toLocaleString()} bytes).`);
+    if (/^image\/(png|jpeg|jpg|webp|gif)$/.test(mime) && bytes > 0 && bytes <= MAX_PREVIEW_IMAGE_BYTES) {
+      const previewB64 =
+        res.binaryBase64 ?? (res.binaryData ? Buffer.from(res.binaryData).toString("base64") : undefined);
+      if (previewB64) {
+        headerLines.push("", `![Binary response preview](data:${mime};base64,${previewB64})`);
+      }
+    } else {
+      headerLines.push("", "Use **Save Binary File to Downloads** in the Action Panel to save this file.");
+    }
+    return headerLines.join("\n");
+  }
+
   const isMarkdown = res.contentType.toLowerCase().includes("markdown");
   const bodyBlock = isMarkdown
     ? String(res.data)
     : ["```json", typeof res.data === "string" ? res.data : JSON.stringify(res.data, null, 2), "```"].join("\n");
 
-  const headerLines = [`## ${label}`, "", `**HTTP ${res.status}** · \`${res.contentType || "unknown"}\``];
-  if (billingParts.length > 0) {
-    headerLines.push("", billingParts.join(" · "));
-  }
-  headerLines.push("", "---", "", bodyBlock);
+  headerLines.push(bodyBlock);
   return headerLines.join("\n");
 }
 

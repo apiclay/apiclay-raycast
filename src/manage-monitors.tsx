@@ -17,6 +17,10 @@ import { useCallback, useEffect, useState } from "react";
 import {
   ApiClayClient,
   IMPORT_KINDS,
+  classifyResourceStatusTone,
+  extractWebsetCounts,
+  formatUnixTimestampsDeep,
+  generateWebhookSecret,
   parseClientAppRoutesText,
   type ApiClayPreferences,
 } from "./lib/apiclay";
@@ -27,8 +31,19 @@ interface GenericItem {
   id: string;
   name: string;
   status: string;
+  active?: boolean;
   subtitle: string;
+  progressTag?: string;
   raw: Record<string, unknown>;
+}
+
+function statusToRaycastColor(status: string): Color {
+  const tone = classifyResourceStatusTone(status);
+  if (tone === "green") return Color.Green;
+  if (tone === "orange") return Color.Orange;
+  if (tone === "blue") return Color.Blue;
+  if (tone === "red") return Color.Red;
+  return Color.SecondaryText;
 }
 
 function extractItems(payload: unknown, keys: string[]): Array<Record<string, unknown>> {
@@ -58,10 +73,25 @@ function CreateMonitorForm({ onCreated }: { onCreated: () => void }) {
     webhookUrl: string;
     webhookSecret: string;
   }) {
-    const interval = Number.parseInt(values.intervalSeconds, 10);
+    const cleanName = values.name.trim();
+    if (!cleanName) {
+      await showToast({ style: Toast.Style.Failure, title: "Missing Monitor Name", message: "Enter a name for this monitor." });
+      return;
+    }
+    const intervalRaw = values.intervalSeconds.trim();
+    const interval = Number.parseInt(intervalRaw, 10);
+    if (!/^\d+$/.test(intervalRaw) || !Number.isFinite(interval) || interval <= 0) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: "Invalid Interval",
+        message: "Interval must be a positive whole number of seconds (for example 3600).",
+      });
+      return;
+    }
+
     const confirmed = await confirmAlert({
-      title: `Create Monitor "${values.name}"?`,
-      message: `Each scheduled run is billed like a normal ApiClay route call (${values.route} every ${interval}s).`,
+      title: `Create Monitor "${cleanName}"?`,
+      message: `Each scheduled run uses credits like a normal route call (${values.route.trim()} every ${interval}s).`,
       primaryAction: { title: "Create Monitor", style: Alert.ActionStyle.Default },
     });
     if (!confirmed) return;
@@ -69,14 +99,15 @@ function CreateMonitorForm({ onCreated }: { onCreated: () => void }) {
     setIsSubmitting(true);
     try {
       const route = parseClientAppRoutesText(values.route)[0];
+      const webhookSecret = values.webhookSecret.trim() || generateWebhookSecret();
       const client = new ApiClayClient({ apiKey: prefs.apiKey, baseUrl: prefs.baseUrl });
       await client.restCreateMonitor({
-        name: values.name,
+        name: cleanName,
         target: { vendor: route.vendor, path: route.path, method: route.method },
         schedule: { interval_seconds: interval },
-        webhook: { url: values.webhookUrl, secret: values.webhookSecret },
+        webhook: { url: values.webhookUrl, secret: webhookSecret },
       });
-      await showToast({ style: Toast.Style.Success, title: `Created Monitor "${values.name}"` });
+      await showToast({ style: Toast.Style.Success, title: `Created Monitor "${cleanName}"` });
       onCreated();
       pop();
     } catch (err) {
@@ -106,8 +137,9 @@ function CreateMonitorForm({ onCreated }: { onCreated: () => void }) {
       <Form.TextField id="webhookUrl" title="Webhook URL (HTTPS)" placeholder="https://hooks.example.com/apiclay" />
       <Form.PasswordField
         id="webhookSecret"
-        title="Webhook Secret"
-        placeholder="8 to 256 characters (never shown again)"
+        title="Webhook Secret (Optional)"
+        placeholder="Leave blank to auto-generate"
+        info="Optional signing secret. Leave blank to auto-generate a secure 64-character hex secret (never shown again)."
       />
     </Form>
   );
@@ -123,11 +155,11 @@ function ImportSpecForm() {
     try {
       const client = new ApiClayClient({ apiKey: prefs.apiKey, baseUrl: prefs.baseUrl });
       const res = await client.restImportSpec({ content: values.content, kind: values.kind });
-      const jsonText = JSON.stringify(res.data, null, 2);
+      const jsonText = JSON.stringify(formatUnixTimestampsDeep(res.data), null, 2);
       push(
         <Detail
           navigationTitle="Imported Route Drafts"
-          markdown={`# Imported Route Drafts (\`POST /v1/import\`)\n\n\`\`\`json\n${jsonText}\n\`\`\``}
+          markdown={`# Imported Route Drafts\n\n\`\`\`json\n${jsonText}\n\`\`\``}
           actions={
             <ActionPanel>
               <Action.CopyToClipboard title="Copy Drafts JSON" content={jsonText} />
@@ -186,37 +218,53 @@ export default function ManageMonitorsCommand() {
         const res = await client.restListMonitors();
         const rows = extractItems(res.data, ["monitors", "items", "data"]);
         setItems(
-          rows.map((r, idx) => ({
-            id: String(r.id ?? r.monitor_id ?? r._id ?? idx),
-            name: String(r.name ?? r.id ?? "Monitor"),
-            status: r.active === false ? "Paused" : "Active",
-            subtitle: String(r.id ?? r.monitor_id ?? ""),
-            raw: r,
-          }))
+          rows.map((r, idx) => {
+            const id = String(r.monitor_id ?? r.id ?? r._id ?? idx);
+            const active = r.active !== false;
+            return {
+              id,
+              name: String(r.name ?? (id || "Monitor")),
+              status: active ? "Active" : "Paused",
+              active,
+              subtitle: id,
+              raw: formatUnixTimestampsDeep(r),
+            };
+          })
         );
       } else if (section === "websets") {
         const res = await client.restListWebsets();
         const rows = extractItems(res.data, ["websets", "items", "data"]);
         setItems(
-          rows.map((r, idx) => ({
-            id: String(r.id ?? r.webset_id ?? r._id ?? idx),
-            name: String(r.name ?? r.id ?? "Webset"),
-            status: String(r.status ?? "unknown"),
-            subtitle: String(r.id ?? r.webset_id ?? ""),
-            raw: r,
-          }))
+          rows.map((r, idx) => {
+            const id = String(r.webset_id ?? r.id ?? r._id ?? idx);
+            const counts = extractWebsetCounts(r);
+            const progressTag = counts ? `${counts.done}/${counts.total} done (${counts.ok} ok, ${counts.failed} failed)` : undefined;
+            return {
+              id,
+              name: String(r.name ?? (id || "Webset")),
+              status: String(r.status ?? "unknown"),
+              subtitle: id,
+              progressTag,
+              raw: formatUnixTimestampsDeep(r),
+            };
+          })
         );
       } else {
         const res = await client.restListAutomations();
         const rows = extractItems(res.data, ["automations", "items", "data"]);
         setItems(
-          rows.map((r, idx) => ({
-            id: String(r.id ?? r.automation_id ?? r._id ?? idx),
-            name: String(r.name ?? r.id ?? "Automation"),
-            status: r.active === false ? "Paused" : "Active",
-            subtitle: String(r.id ?? r.automation_id ?? ""),
-            raw: r,
-          }))
+          rows.map((r, idx) => {
+            const id = String(r.automation_id ?? r.id ?? r._id ?? idx);
+            const active = r.active !== false;
+            return {
+              id,
+              name: String(r.name ?? (id || "Automation")),
+              status: active ? "Active" : "Paused",
+              active,
+              subtitle: id,
+              raw: formatUnixTimestampsDeep(r),
+            };
+          })
         );
       }
     } catch (err) {
@@ -235,17 +283,36 @@ export default function ManageMonitorsCommand() {
     void loadSection();
   }, [loadSection]);
 
+  async function toggleMonitorActive(item: GenericItem) {
+    const nextActive = item.active === false;
+    try {
+      const client = new ApiClayClient({ apiKey: prefs.apiKey, baseUrl: prefs.baseUrl });
+      await client.restSetMonitorActive(item.id, nextActive);
+      await showToast({
+        style: Toast.Style.Success,
+        title: nextActive ? `Resumed Monitor "${item.name}"` : `Paused Monitor "${item.name}"`,
+      });
+      await loadSection();
+    } catch (err) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: "Failed to Update Monitor",
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
   async function runMonitorNow(id: string) {
     const confirmed = await confirmAlert({
       title: `Run Monitor ${id} Now?`,
-      message: "Executes an immediate billed run via POST /v1/monitors/<id>/run.",
+      message: "Runs this monitor immediately. Uses credits like a normal route call.",
       primaryAction: { title: "Run Now", style: Alert.ActionStyle.Default },
     });
     if (!confirmed) return;
     try {
       const client = new ApiClayClient({ apiKey: prefs.apiKey, baseUrl: prefs.baseUrl });
       const res = await client.restRunMonitor(id);
-      const jsonText = JSON.stringify(res.data, null, 2);
+      const jsonText = JSON.stringify(formatUnixTimestampsDeep(res.data), null, 2);
       push(
         <Detail
           navigationTitle={`Monitor Run (${id})`}
@@ -270,7 +337,7 @@ export default function ManageMonitorsCommand() {
     try {
       const client = new ApiClayClient({ apiKey: prefs.apiKey, baseUrl: prefs.baseUrl });
       const res = await client.restListMonitorDeliveries(id);
-      const jsonText = JSON.stringify(res.data, null, 2);
+      const jsonText = JSON.stringify(formatUnixTimestampsDeep(res.data), null, 2);
       push(
         <Detail
           navigationTitle={`Deliveries (${id})`}
@@ -294,7 +361,7 @@ export default function ManageMonitorsCommand() {
   async function deleteMonitor(id: string) {
     const confirmed = await confirmAlert({
       title: `Delete Monitor ${id}?`,
-      message: "Deletes this monitor and its delivery log permanently.",
+      message: "Deletes this monitor and its delivery log permanently. This cannot be undone.",
       primaryAction: { title: "Delete", style: Alert.ActionStyle.Destructive },
     });
     if (!confirmed) return;
@@ -315,16 +382,16 @@ export default function ManageMonitorsCommand() {
   return (
     <List
       isLoading={isLoading}
-      searchBarPlaceholder={`Filter ApiClay ${section}...`}
+      searchBarPlaceholder={`Filter ${section}...`}
       searchBarAccessory={
         <List.Dropdown
           tooltip="Select Resource"
           value={section}
           onChange={(v) => setSection(v as SectionFilter)}
         >
-          <List.Dropdown.Item title="Monitors (/v1/monitors)" value="monitors" />
-          <List.Dropdown.Item title="Websets (/v1/websets)" value="websets" />
-          <List.Dropdown.Item title="Automations (/v1/automations)" value="automations" />
+          <List.Dropdown.Item title="Monitors" value="monitors" />
+          <List.Dropdown.Item title="Websets" value="websets" />
+          <List.Dropdown.Item title="Automations" value="automations" />
         </List.Dropdown>
       }
       actions={
@@ -337,7 +404,7 @@ export default function ManageMonitorsCommand() {
     >
       <List.EmptyView
         icon={Icon.Clock}
-        title={`No ApiClay ${section} Found`}
+        title={`No ${section} found`}
         description="Press Enter to create a monitor or import an API spec."
         actions={
           <ActionPanel>
@@ -355,10 +422,11 @@ export default function ManageMonitorsCommand() {
             title={item.name}
             subtitle={item.subtitle}
             accessories={[
+              ...(item.progressTag ? [{ text: item.progressTag }] : []),
               {
                 tag: {
                   value: item.status,
-                  color: item.status.toLowerCase() === "paused" ? Color.Orange : Color.Green,
+                  color: statusToRaycastColor(item.status),
                 },
               },
             ]}
@@ -382,6 +450,11 @@ export default function ManageMonitorsCommand() {
                 {section === "monitors" && (
                   <>
                     <Action title="Run Monitor Now" icon={Icon.Play} onAction={() => runMonitorNow(item.id)} />
+                    <Action
+                      title={item.active === false ? "Resume Monitor" : "Pause Monitor"}
+                      icon={item.active === false ? Icon.Play : Icon.Pause}
+                      onAction={() => toggleMonitorActive(item)}
+                    />
                     <Action title="View Deliveries" icon={Icon.Envelope} onAction={() => inspectDeliveries(item.id)} />
                     <Action
                       title="Delete Monitor"

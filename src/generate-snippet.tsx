@@ -170,17 +170,32 @@ export default function GenerateSnippetCommand() {
       {kind === "extract-curl" && (
         <>
           <Form.TextField id="targetUrl" title="Target URL" placeholder="https://example.com" />
-          <Form.Dropdown id="htmlFormat" title="X-ApiClay-Html" defaultValue="markdown">
+          <Form.Dropdown
+            id="htmlFormat"
+            title="Output Format"
+            defaultValue="markdown"
+            info="HTML output format (Header X-ApiClay-Html)."
+          >
             {HTML_OUTPUT_FORMATS.map((fmt) => (
               <Form.Dropdown.Item key={fmt} value={fmt} title={fmt} />
             ))}
           </Form.Dropdown>
-          <Form.Dropdown id="renderMode" title="X-ApiClay-Render" defaultValue="auto">
+          <Form.Dropdown
+            id="renderMode"
+            title="JavaScript Rendering"
+            defaultValue="auto"
+            info="Browser rendering mode (Header X-ApiClay-Render)."
+          >
             {RENDER_MODES.map((mode) => (
               <Form.Dropdown.Item key={mode} value={mode} title={mode} />
             ))}
           </Form.Dropdown>
-          <Form.TextField id="htmlSelector" title="X-ApiClay-Html-Selector" placeholder="main article" />
+          <Form.TextField
+            id="htmlSelector"
+            title="CSS Selector (Optional)"
+            placeholder="main article"
+            info="Optional CSS selector to scope extracted HTML (Header X-ApiClay-Html-Selector)."
+          />
         </>
       )}
     </Form>

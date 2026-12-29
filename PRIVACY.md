@@ -9,7 +9,8 @@ This document explains what data the ApiClay extension for Raycast accesses, sto
 ## Local Storage and Credentials
 
 - **API Key (Password Preference)**: Your personal ApiClay buyer API key (`apiclay_*`) is stored using Raycast's encrypted `password` preference (backed by the OS keychain). It is never written to generated snippets, clipboard exports, or disk by this extension.
-- **Optional Preferences**: Gateway base URL, default `X-Proxy-Config` JSON, and optional public Client App ID (`app_...`) are stored locally in Raycast extension preferences.
+- **Own Proxy Credentials (Optional)**: If you set optional own-proxy preferences, the password is stored in Raycast's encrypted `password` preference (OS keychain) and is sent only when you explicitly check "Use my own proxy" for the matching proxy host (never included in copied cURL snippets).
+- **Optional Preferences**: Default non-secret proxy settings JSON, optional public Client App ID (`app_...`), and advanced gateway base URL are stored locally in Raycast extension preferences.
 - **Revocable Access**: This extension authenticates using your personal buyer API key stored in Raycast Keychain, which can be reviewed or revoked anytime at [https://apiclay.com/dashboard/keys](https://apiclay.com/dashboard/keys).
 
 ## Network Transmission and Upstream API Forwarding

@@ -179,7 +179,7 @@ export default function SearchApisCommand() {
   return (
     <List
       isLoading={isLoading}
-      searchBarPlaceholder="Search ApiClay APIs (free discovery via /v1/mcp)..."
+      searchBarPlaceholder="Search 1,500+ APIs (free discovery)..."
       onSearchTextChange={setSearchText}
       throttle
       searchBarAccessory={
