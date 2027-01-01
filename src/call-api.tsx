@@ -76,8 +76,7 @@ export default function CallApiCommand() {
 
     const confirmed = await confirmAlert({
       title: `Call ${activeMethod} ${vendor}/${routePath.replace(/^\/+/, "")}?`,
-      message:
-        "Runs a live API call (trial requests first, then plans, then credits; failed calls are refunded).",
+      message: "Runs a live API call (trial requests first, then plans, then credits; failed calls are refunded).",
       primaryAction: { title: "Call API", style: Alert.ActionStyle.Default },
     });
     if (!confirmed) return;
@@ -94,7 +93,7 @@ export default function CallApiCommand() {
       const resolvedProxy = attachOwnProxyIfHostMatches(
         values.proxyConfig.trim() || undefined,
         ownProxyFromPreferences(prefs),
-        Boolean(values.useOwnProxy)
+        Boolean(values.useOwnProxy),
       );
 
       const client = new ApiClayClient({ apiKey: prefs.apiKey, baseUrl: prefs.baseUrl });
@@ -161,18 +160,14 @@ export default function CallApiCommand() {
           actions={
             <ActionPanel>
               {res.isBinary && res.binaryData ? (
-                <Action
-                  title="Save Binary File to Downloads"
-                  icon={Icon.Download}
-                  onAction={saveBinaryToDownloads}
-                />
+                <Action title="Save Binary File to Downloads" icon={Icon.Download} onAction={saveBinaryToDownloads} />
               ) : (
                 <Action.CopyToClipboard title="Copy Raw Response" content={res.rawText} />
               )}
               <Action.CopyToClipboard title="Copy cURL Command" content={curl} />
             </ActionPanel>
           }
-        />
+        />,
       );
     } catch (err) {
       await showToast({
@@ -202,9 +197,7 @@ export default function CallApiCommand() {
         ))}
       </Form.Dropdown>
       <Form.TextArea id="queryJson" title="Query Parameters (JSON)" placeholder='{"q": "san francisco"}' />
-      {method !== "GET" && (
-        <Form.TextArea id="bodyJson" title="Request Body (JSON)" placeholder='{"limit": 10}' />
-      )}
+      {method !== "GET" && <Form.TextArea id="bodyJson" title="Request Body (JSON)" placeholder='{"limit": 10}' />}
       <Form.TextArea id="headersJson" title="Custom Headers (JSON)" placeholder='{"X-Custom": "value"}' />
       <Form.Separator />
       <Form.Dropdown
@@ -251,7 +244,7 @@ export default function CallApiCommand() {
         id="requestId"
         title="Idempotency Key (Optional)"
         placeholder="Optional retry ID"
-        info="Sent as Header X-Request-ID for safe retries. Requests time out after 30s; use Websets for slow jobs."
+        info="Sent as Header X-Request-ID for safe retries. Requests time out after 2 minutes; use Websets for slow jobs."
       />
     </Form>
   );

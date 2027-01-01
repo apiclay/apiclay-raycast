@@ -25,13 +25,7 @@ function pickScalar(obj: Record<string, unknown> | null, keys: string[]): string
   return undefined;
 }
 
-function StartDateForm({
-  currentStartDate,
-  onSave,
-}: {
-  currentStartDate: string;
-  onSave: (value: string) => void;
-}) {
+function StartDateForm({ currentStartDate, onSave }: { currentStartDate: string; onSave: (value: string) => void }) {
   const { pop } = useNavigation();
   return (
     <Form
@@ -179,7 +173,11 @@ export default function AccountStatusCommand() {
               <Detail.Metadata.Label title="Analytics Window" text={`${days} day${days === 1 ? "" : "s"}`} />
               {startDate && <Detail.Metadata.Label title="Start Date" text={startDate} />}
               {firstActivity && <Detail.Metadata.Label title="First Activity" text={firstActivity} />}
-              <Detail.Metadata.Link title="Dashboard" target="https://apiclay.com/dashboard" text="apiclay.com/dashboard" />
+              <Detail.Metadata.Link
+                title="Dashboard"
+                target="https://apiclay.com/dashboard"
+                text="apiclay.com/dashboard"
+              />
             </Detail.Metadata>
           ) : (
             <Detail.Metadata>

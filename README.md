@@ -1,12 +1,12 @@
 # ApiClay for Raycast
 
-Search 1,500+ REST APIs, run 18 MCP tools and /v1/ REST endpoints for Monitors, Websets, Client Apps, and account pricing, and extract URLs in Raycast.
+Search REST APIs, run 18 MCP tools and /v1/ REST endpoints for Monitors, Websets, Client Apps, and account pricing, and extract URLs in Raycast.
 
 ## Why Use ApiClay in Raycast
 
 When you need to look up an API endpoint, test a quick request, scrape a webpage into clean Markdown, or grab a starter snippet, opening a browser and juggling tabs breaks your focus. ApiClay for Raycast puts the entire ApiClay gateway and catalog one keyboard shortcut away.
 
-- **One API key for 1,500+ APIs**: Search listings and call any route through `https://api.apiclay.com/v1/api/<vendor>/<path>` with one key.
+- **One API key for every API**: Search listings and call any route through `https://api.apiclay.com/v1/api/<vendor>/<path>` with one key.
 - **Automatic refunds on failed calls**: Free trials run first, followed by active plans and credits, and failed API calls or failed URL extractions are refunded automatically.
 - **Live browser rendering and HTML-to-Markdown extraction**: Extract 1 page (`GET`) or up to 20 pages at once (`POST` NDJSON) into Markdown, JSON, semantic trees, text, links, or `xhr_json`.
 - **Browser-safe Client Apps**: Generate `@apiclay/web` snippets using a public App ID (`app_...`) so frontend apps never touch a secret API key or need a custom proxy backend.
@@ -125,11 +125,11 @@ Yes. The **Extract URL** result view displays response billing headers (`X-ApiCl
 
 ## Local Development and Testing
 
-Requires Node.js 22.6+ (or Node.js 24+) and Raycast on macOS or Windows.
+Requires Node.js 22.22.2+ and Raycast on macOS or Windows.
 
 ```bash
-# Install dependencies
-npm install
+# Install the exact versions from package-lock.json
+npm ci
 
 # Run unit tests for src/lib/apiclay.ts and manifest validation (no network required)
 npm test

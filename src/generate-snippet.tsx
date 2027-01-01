@@ -86,7 +86,10 @@ export default function GenerateSnippetCommand() {
           vendor: values.vendor,
           path: values.path,
           method: values.method,
-          query: values.method === "GET" ? (parsedParams as Record<string, string | number | boolean> | undefined) : undefined,
+          query:
+            values.method === "GET"
+              ? (parsedParams as Record<string, string | number | boolean> | undefined)
+              : undefined,
           body: values.method !== "GET" ? parsedParams : undefined,
         };
         if (values.kind === "curl") {
@@ -111,7 +114,7 @@ export default function GenerateSnippetCommand() {
               <Action.Paste title="Paste into Active App" content={code} />
             </ActionPanel>
           }
-        />
+        />,
       );
     } catch (err) {
       await showToast({
@@ -130,12 +133,7 @@ export default function GenerateSnippetCommand() {
         </ActionPanel>
       }
     >
-      <Form.Dropdown
-        id="kind"
-        title="Snippet Type"
-        value={kind}
-        onChange={(v) => setKind(v as SnippetKind)}
-      >
+      <Form.Dropdown id="kind" title="Snippet Type" value={kind} onChange={(v) => setKind(v as SnippetKind)}>
         <Form.Dropdown.Item value="client-app" title="@apiclay/web Client App (Browser-Safe App ID)" />
         <Form.Dropdown.Item value="curl" title="cURL (Gateway Route)" />
         <Form.Dropdown.Item value="ts" title="TypeScript (fetch)" />

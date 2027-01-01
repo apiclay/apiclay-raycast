@@ -1,13 +1,4 @@
-import {
-  Action,
-  ActionPanel,
-  Detail,
-  Icon,
-  List,
-  Toast,
-  getPreferenceValues,
-  showToast,
-} from "@raycast/api";
+import { Action, ActionPanel, Detail, Icon, List, Toast, getPreferenceValues, showToast } from "@raycast/api";
 import { useEffect, useMemo, useState } from "react";
 import {
   ApiClayClient,
@@ -123,10 +114,7 @@ function ApiDetailView({ vendor }: { vendor: string }) {
           {sampleClientApp && (
             <Action.CopyToClipboard title="Copy @apiclay/web Client App Snippet" content={sampleClientApp} />
           )}
-          <Action.OpenInBrowser
-            title="Open on ApiClay"
-            url={`https://apiclay.com/api/${encodeURIComponent(vendor)}`}
-          />
+          <Action.OpenInBrowser title="Open on ApiClay" url={`https://apiclay.com/api/${encodeURIComponent(vendor)}`} />
         </ActionPanel>
       }
     />
@@ -179,7 +167,7 @@ export default function SearchApisCommand() {
   return (
     <List
       isLoading={isLoading}
-      searchBarPlaceholder="Search 1,500+ APIs (free discovery)..."
+      searchBarPlaceholder="Search APIs (free discovery)..."
       onSearchTextChange={setSearchText}
       throttle
       searchBarAccessory={

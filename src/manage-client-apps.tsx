@@ -48,12 +48,8 @@ function CreateClientAppForm({ onCreated }: { onCreated: () => void }) {
       onCreated();
       const primarySdk = created.sdks?.[0];
       const primaryCallCode = primarySdk?.call_code?.trim() || undefined;
-      const primaryBody = primarySdk
-        ? [primarySdk.start_code, primaryCallCode].filter(Boolean).join("\n\n")
-        : "";
-      const fullSnippet = primarySdk
-        ? `// Install: ${primarySdk.install}\n${primaryBody}`
-        : created.app_id;
+      const primaryBody = primarySdk ? [primarySdk.start_code, primaryCallCode].filter(Boolean).join("\n\n") : "";
+      const fullSnippet = primarySdk ? `// Install: ${primarySdk.install}\n${primaryBody}` : created.app_id;
       const markdown = [
         `# Created Client App \`${created.app_id}\``,
         "",
@@ -74,7 +70,7 @@ function CreateClientAppForm({ onCreated }: { onCreated: () => void }) {
               {primaryCallCode && <Action.CopyToClipboard title="Copy Call Code" content={primaryCallCode} />}
             </ActionPanel>
           }
-        />
+        />,
       );
     } catch (err) {
       await showToast({
@@ -328,7 +324,7 @@ function CallAsClientAppForm({ app }: { app: ClientAppOut }) {
     try {
       const parsed = parseJsonObjectInput(
         values.paramsJson,
-        activeMethod === "GET" ? "Query Parameters" : "Request Body"
+        activeMethod === "GET" ? "Query Parameters" : "Request Body",
       );
       const client = new ApiClayClient({ apiKey: prefs.apiKey, baseUrl: prefs.baseUrl });
       const res = await client.callAsClientApp({
@@ -352,7 +348,7 @@ function CallAsClientAppForm({ app }: { app: ClientAppOut }) {
               <Action.CopyToClipboard title="Copy JSON Response" content={jsonText} />
             </ActionPanel>
           }
-        />
+        />,
       );
     } catch (err) {
       await showToast({
@@ -376,12 +372,7 @@ function CallAsClientAppForm({ app }: { app: ClientAppOut }) {
       }
     >
       {allowedRoutes.length > 0 && (
-        <Form.Dropdown
-          id="routePreset"
-          title="Allowed Route"
-          value={selectedPreset}
-          onChange={handlePresetChange}
-        >
+        <Form.Dropdown id="routePreset" title="Allowed Route" value={selectedPreset} onChange={handlePresetChange}>
           {allowedRoutes.map((r, idx) => (
             <Form.Dropdown.Item
               key={`${r.method}-${r.vendor}-${r.path}-${idx}`}
@@ -550,7 +541,11 @@ export default function ManageClientAppsCommand() {
       navigationTitle={creditsLeft !== undefined ? `Client Apps (${creditsLeft} cr left)` : "ApiClay Client Apps"}
       actions={
         <ActionPanel>
-          <Action.Push title="Create Client App" icon={Icon.Plus} target={<CreateClientAppForm onCreated={loadApps} />} />
+          <Action.Push
+            title="Create Client App"
+            icon={Icon.Plus}
+            target={<CreateClientAppForm onCreated={loadApps} />}
+          />
           <Action title="Refresh Client Apps" icon={Icon.ArrowClockwise} onAction={loadApps} />
         </ActionPanel>
       }
@@ -561,7 +556,11 @@ export default function ManageClientAppsCommand() {
         description="Press Enter to create your first browser or mobile Client App."
         actions={
           <ActionPanel>
-            <Action.Push title="Create Client App" icon={Icon.Plus} target={<CreateClientAppForm onCreated={loadApps} />} />
+            <Action.Push
+              title="Create Client App"
+              icon={Icon.Plus}
+              target={<CreateClientAppForm onCreated={loadApps} />}
+            />
           </ActionPanel>
         }
       />
@@ -587,7 +586,11 @@ export default function ManageClientAppsCommand() {
                 icon={Icon.Code}
                 target={<ClientAppDetailView appId={app.app_id} onMutated={loadApps} />}
               />
-              <Action.Push title="Create Client App" icon={Icon.Plus} target={<CreateClientAppForm onCreated={loadApps} />} />
+              <Action.Push
+                title="Create Client App"
+                icon={Icon.Plus}
+                target={<CreateClientAppForm onCreated={loadApps} />}
+              />
               <Action.Push
                 title="Test Call as Client App"
                 icon={Icon.Play}

@@ -65,7 +65,7 @@ export default function ExtractUrlCommand() {
         const attached = attachOwnProxyIfHostMatches(
           values.proxyConfig.trim() || undefined,
           ownProxyFromPreferences(prefs),
-          true
+          true,
         );
         if (!attached) return;
         resolvedProxy = attached;
@@ -142,18 +142,14 @@ export default function ExtractUrlCommand() {
             actions={
               <ActionPanel>
                 {res.isBinary && res.binaryData ? (
-                  <Action
-                    title="Save Binary File to Downloads"
-                    icon={Icon.Download}
-                    onAction={saveBinaryToDownloads}
-                  />
+                  <Action title="Save Binary File to Downloads" icon={Icon.Download} onAction={saveBinaryToDownloads} />
                 ) : (
                   <Action.CopyToClipboard title="Copy Extracted Output" content={res.rawText} />
                 )}
                 <Action.CopyToClipboard title="Copy Extract cURL" content={curl} />
               </ActionPanel>
             }
-          />
+          />,
         );
       } else {
         const batch = await client.extractBatch({
@@ -176,7 +172,7 @@ export default function ExtractUrlCommand() {
                 <Action.CopyToClipboard title="Copy NDJSON Results" content={ndjsonText} />
               </ActionPanel>
             }
-          />
+          />,
         );
       }
     } catch (err) {
@@ -203,7 +199,7 @@ export default function ExtractUrlCommand() {
         id="urlsText"
         title="URL(s)"
         placeholder="https://example.com&#10;(Enter up to 20 URLs, one per line)"
-        info="Requests time out after 30s. For slow pages or large batches, use Websets."
+        info="Requests time out after 2 minutes. For slow pages or large batches, use Websets."
       />
       <Form.Dropdown
         id="htmlFormat"
@@ -211,7 +207,7 @@ export default function ExtractUrlCommand() {
         defaultValue="markdown"
         info="Optional format (Header X-ApiClay-Html; defaults to markdown)."
       >
-        {[...HTML_OUTPUT_FORMATS, "screenshot", "screenshot_full", "pdf"].map((fmt) => (
+        {HTML_OUTPUT_FORMATS.map((fmt) => (
           <Form.Dropdown.Item key={fmt} value={fmt} title={fmt} />
         ))}
       </Form.Dropdown>

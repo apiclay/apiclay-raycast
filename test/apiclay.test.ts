@@ -9,6 +9,7 @@ import {
   ApiClayError,
   DEFAULT_BASE_URL,
   DEFAULT_PROXY_CONFIG,
+  HTML_OUTPUT_FORMATS,
   MCP_PROTOCOL_VERSION,
   MCP_TOOL_NAMES,
   WAIT_UNTIL_MODES,
@@ -1387,4 +1388,112 @@ test("round-2 hardening: redirect manual, flat MCP isError, body stream timeout,
     assert.match(snip, /X-Custom-Tag/);
     assert.ok(!snip.includes("evil.proxy"));
   }
+});
+
+test("live gateway error contract: /extract SOURCE_UNAVAILABLE stays upstream and non-429 POLICY_LIMIT_EXCEEDED is not a rate limit", async () => {
+  let nextResponse: Response = new Response("{}", { status: 200 });
+  const client = new ApiClayClient({
+    apiKey: "apiclay_contract_raycast",
+    fetchImpl: async () => nextResponse,
+  });
+
+  // Webpage 401/402/403/429 SOURCE_UNAVAILABLE on single & batch /v1/api/apiclay/extract are upstream errors
+  for (const status of [401, 402, 403, 429]) {
+    nextResponse = new Response(
+      JSON.stringify({ error: "SOURCE_UNAVAILABLE", code: "SOURCE_UNAVAILABLE", message: `Upstream answered HTTP ${status}` }),
+      { status, headers: { "Content-Type": "application/json" } }
+    );
+    await assert.rejects(
+      () => client.extractUrl({ url: "https://paywalled.example/article", proxyConfig: '{"apiclay":"residential","country":"US","cap_bytes":2000000}' }),
+      (err: unknown) =>
+        err instanceof ApiClayError &&
+        err.code === `UPSTREAM_HTTP_${status}` &&
+        err.status === status &&
+        err.isUpstreamError === true &&
+        /not from your ApiClay account/i.test(err.message)
+    );
+
+    nextResponse = new Response(
+      JSON.stringify({ error: "SOURCE_UNAVAILABLE", code: "SOURCE_UNAVAILABLE", message: `Upstream answered HTTP ${status}` }),
+      { status, headers: { "Content-Type": "application/json" } }
+    );
+    await assert.rejects(
+      () => client.extractBatch({ urls: ["https://paywalled.example/article"], proxy: { apiclay: "residential", country: "US", cap_bytes: 2000000 } }),
+      (err: unknown) =>
+        err instanceof ApiClayError &&
+        err.code === `UPSTREAM_HTTP_${status}` &&
+        err.status === status &&
+        err.isUpstreamError === true
+    );
+  }
+
+  // Genuine ApiClay refusals on /extract stay ApiClay errors
+  nextResponse = new Response(
+    JSON.stringify({ error: "AUTH_FAILED", code: "AUTH_FAILED", message: "Authentication failed" }),
+    { status: 403, headers: { "Content-Type": "application/json" } }
+  );
+  await assert.rejects(
+    () => client.extractUrl({ url: "https://example.com", proxyConfig: '{"apiclay":"residential","country":"US","cap_bytes":2000000}' }),
+    (err: unknown) => err instanceof ApiClayError && err.code === "AUTH_FAILED" && err.isUpstreamError === false
+  );
+
+  nextResponse = new Response(
+    JSON.stringify({ error: "DOMAIN_NOT_ALLOWED", code: "DOMAIN_NOT_ALLOWED", message: "Domain blocked" }),
+    { status: 403, headers: { "Content-Type": "application/json" } }
+  );
+  await assert.rejects(
+    () => client.extractUrl({ url: "https://example.com", proxyConfig: '{"apiclay":"residential","country":"US","cap_bytes":2000000}' }),
+    (err: unknown) =>
+      err instanceof ApiClayError &&
+      err.code === "DOMAIN_NOT_ALLOWED" &&
+      err.isUpstreamError === false &&
+      /ApiClay refused request/i.test(err.message)
+  );
+
+  nextResponse = new Response(
+    JSON.stringify({ error: "POLICY_LIMIT_EXCEEDED", code: "POLICY_LIMIT_EXCEEDED", message: "Too many extraction requests" }),
+    { status: 429, headers: { "Content-Type": "application/json" } }
+  );
+  await assert.rejects(
+    () => client.extractUrl({ url: "https://example.com", proxyConfig: '{"apiclay":"residential","country":"US","cap_bytes":2000000}' }),
+    (err: unknown) =>
+      err instanceof ApiClayError &&
+      err.code === "POLICY_LIMIT_EXCEEDED" &&
+      err.status === 429 &&
+      err.isUpstreamError === false &&
+      /rate or policy limit/i.test(err.message)
+  );
+
+  // Non-429 POLICY_LIMIT_EXCEEDED (405 / 413) must NOT be misclassified as a 429 rate limit
+  for (const [status, message] of [
+    [405, "Only GET is supported for this data source"],
+    [413, "Request payload exceeds 2 MB limit"],
+  ] as const) {
+    nextResponse = new Response(
+      JSON.stringify({ error: "POLICY_LIMIT_EXCEEDED", code: "POLICY_LIMIT_EXCEEDED", message }),
+      { status, headers: { "Content-Type": "application/json" } }
+    );
+    await assert.rejects(
+      () => client.callRoute({ vendor: "acme", path: "items", method: "POST", body: { x: 1 } }),
+      (err: unknown) =>
+        err instanceof ApiClayError &&
+        err.code === "POLICY_LIMIT_EXCEEDED" &&
+        err.status === status &&
+        err.isUpstreamError === false &&
+        err.message === message &&
+        !/rate or policy limit|429/i.test(err.message)
+    );
+  }
+});
+
+test("default timeout is 120 seconds, extraction never offers binary formats, and the lock file matches package.json", () => {
+  const root = path.resolve(__dirname, "..");
+  assert.equal((new ApiClayClient({ apiKey: "apiclay_test" }) as unknown as { timeoutMs: number }).timeoutMs, 120_000);
+  for (const format of ["screenshot", "screenshot_full", "pdf"]) {
+    assert.ok(!(HTML_OUTPUT_FORMATS as readonly string[]).includes(format));
+  }
+  const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
+  const lock = JSON.parse(readFileSync(path.join(root, "package-lock.json"), "utf8"));
+  assert.deepEqual(lock.packages[""].dependencies, pkg.dependencies);
+  assert.deepEqual(lock.packages[""].devDependencies, pkg.devDependencies);
 });

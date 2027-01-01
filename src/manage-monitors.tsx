@@ -2,6 +2,7 @@ import {
   Action,
   ActionPanel,
   Alert,
+  Clipboard,
   Color,
   Detail,
   Form,
@@ -75,7 +76,11 @@ function CreateMonitorForm({ onCreated }: { onCreated: () => void }) {
   }) {
     const cleanName = values.name.trim();
     if (!cleanName) {
-      await showToast({ style: Toast.Style.Failure, title: "Missing Monitor Name", message: "Enter a name for this monitor." });
+      await showToast({
+        style: Toast.Style.Failure,
+        title: "Missing Monitor Name",
+        message: "Enter a name for this monitor.",
+      });
       return;
     }
     const intervalRaw = values.intervalSeconds.trim();
@@ -107,6 +112,16 @@ function CreateMonitorForm({ onCreated }: { onCreated: () => void }) {
         schedule: { interval_seconds: interval },
         webhook: { url: values.webhookUrl, secret: webhookSecret },
       });
+      if (!values.webhookSecret.trim()) {
+        const copy = await confirmAlert({
+          title: "Copy the Webhook Secret Now",
+          message: "Your receiver needs it to check signatures. It will not be shown again.",
+          primaryAction: { title: "Copy Webhook Secret", style: Alert.ActionStyle.Default },
+          dismissAction: { title: "Close", style: Alert.ActionStyle.Cancel },
+        });
+        // concealed keeps the secret out of Raycast's Clipboard History.
+        if (copy) await Clipboard.copy(webhookSecret, { concealed: true });
+      }
       await showToast({ style: Toast.Style.Success, title: `Created Monitor "${cleanName}"` });
       onCreated();
       pop();
@@ -133,13 +148,18 @@ function CreateMonitorForm({ onCreated }: { onCreated: () => void }) {
     >
       <Form.TextField id="name" title="Monitor Name" placeholder="Pricing Watch" />
       <Form.TextField id="route" title="Target Route" placeholder="GET weather/forecast" />
-      <Form.TextField id="intervalSeconds" title="Interval (Seconds)" defaultValue="3600" info="300 to 604800 seconds" />
+      <Form.TextField
+        id="intervalSeconds"
+        title="Interval (Seconds)"
+        defaultValue="3600"
+        info="300 to 604800 seconds"
+      />
       <Form.TextField id="webhookUrl" title="Webhook URL (HTTPS)" placeholder="https://hooks.example.com/apiclay" />
       <Form.PasswordField
         id="webhookSecret"
         title="Webhook Secret (Optional)"
         placeholder="Leave blank to auto-generate"
-        info="Optional signing secret. Leave blank to auto-generate a secure 64-character hex secret (never shown again)."
+        info="Optional signing secret. Leave blank to create a random one. You can copy it once, right after creation."
       />
     </Form>
   );
@@ -165,7 +185,7 @@ function ImportSpecForm() {
               <Action.CopyToClipboard title="Copy Drafts JSON" content={jsonText} />
             </ActionPanel>
           }
-        />
+        />,
       );
     } catch (err) {
       await showToast({
@@ -229,7 +249,7 @@ export default function ManageMonitorsCommand() {
               subtitle: id,
               raw: formatUnixTimestampsDeep(r),
             };
-          })
+          }),
         );
       } else if (section === "websets") {
         const res = await client.restListWebsets();
@@ -238,7 +258,9 @@ export default function ManageMonitorsCommand() {
           rows.map((r, idx) => {
             const id = String(r.webset_id ?? r.id ?? r._id ?? idx);
             const counts = extractWebsetCounts(r);
-            const progressTag = counts ? `${counts.done}/${counts.total} done (${counts.ok} ok, ${counts.failed} failed)` : undefined;
+            const progressTag = counts
+              ? `${counts.done}/${counts.total} done (${counts.ok} ok, ${counts.failed} failed)`
+              : undefined;
             return {
               id,
               name: String(r.name ?? (id || "Webset")),
@@ -247,7 +269,7 @@ export default function ManageMonitorsCommand() {
               progressTag,
               raw: formatUnixTimestampsDeep(r),
             };
-          })
+          }),
         );
       } else {
         const res = await client.restListAutomations();
@@ -264,7 +286,7 @@ export default function ManageMonitorsCommand() {
               subtitle: id,
               raw: formatUnixTimestampsDeep(r),
             };
-          })
+          }),
         );
       }
     } catch (err) {
@@ -322,7 +344,7 @@ export default function ManageMonitorsCommand() {
               <Action.CopyToClipboard title="Copy JSON" content={jsonText} />
             </ActionPanel>
           }
-        />
+        />,
       );
     } catch (err) {
       await showToast({
@@ -347,7 +369,7 @@ export default function ManageMonitorsCommand() {
               <Action.CopyToClipboard title="Copy JSON" content={jsonText} />
             </ActionPanel>
           }
-        />
+        />,
       );
     } catch (err) {
       await showToast({
@@ -384,11 +406,7 @@ export default function ManageMonitorsCommand() {
       isLoading={isLoading}
       searchBarPlaceholder={`Filter ${section}...`}
       searchBarAccessory={
-        <List.Dropdown
-          tooltip="Select Resource"
-          value={section}
-          onChange={(v) => setSection(v as SectionFilter)}
-        >
+        <List.Dropdown tooltip="Select Resource" value={section} onChange={(v) => setSection(v as SectionFilter)}>
           <List.Dropdown.Item title="Monitors" value="monitors" />
           <List.Dropdown.Item title="Websets" value="websets" />
           <List.Dropdown.Item title="Automations" value="automations" />
@@ -408,7 +426,11 @@ export default function ManageMonitorsCommand() {
         description="Press Enter to create a monitor or import an API spec."
         actions={
           <ActionPanel>
-            <Action.Push title="Create Monitor" icon={Icon.Plus} target={<CreateMonitorForm onCreated={loadSection} />} />
+            <Action.Push
+              title="Create Monitor"
+              icon={Icon.Plus}
+              target={<CreateMonitorForm onCreated={loadSection} />}
+            />
             <Action.Push title="Import API Spec" icon={Icon.Upload} target={<ImportSpecForm />} />
           </ActionPanel>
         }
@@ -464,7 +486,11 @@ export default function ManageMonitorsCommand() {
                     />
                   </>
                 )}
-                <Action.Push title="Create Monitor" icon={Icon.Plus} target={<CreateMonitorForm onCreated={loadSection} />} />
+                <Action.Push
+                  title="Create Monitor"
+                  icon={Icon.Plus}
+                  target={<CreateMonitorForm onCreated={loadSection} />}
+                />
                 <Action.Push title="Import API Spec" icon={Icon.Upload} target={<ImportSpecForm />} />
                 <Action.CopyToClipboard title="Copy ID" content={item.id} />
                 <Action title="Refresh" icon={Icon.ArrowClockwise} onAction={loadSection} />

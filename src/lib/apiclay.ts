@@ -360,7 +360,7 @@ export class ApiClayError extends Error {
     message: string,
     status = 0,
     details?: unknown,
-    options: { isNotFound?: boolean; isUpstreamError?: boolean } = {}
+    options: { isNotFound?: boolean; isUpstreamError?: boolean } = {},
   ) {
     super(message);
     this.name = "ApiClayError";
@@ -858,7 +858,7 @@ export function validateClientAppId(raw: string): string {
   if (trimmed.startsWith("apiclay_")) {
     throw new ApiClayError(
       "SECRET_KEY_IN_CLIENT_APP",
-      "Never use a secret apiclay_* API key in @apiclay/web Client App snippets. Create a public App ID (app_...) at https://apiclay.com/dashboard/client-apps."
+      "Never use a secret apiclay_* API key in @apiclay/web Client App snippets. Create a public App ID (app_...) at https://apiclay.com/dashboard/client-apps.",
     );
   }
   if (!APP_ID_RE.test(trimmed)) {
@@ -888,7 +888,7 @@ export function validateWebOrigin(raw: string): string {
   if (!trimmed || CONTROL_CHAR_RE.test(trimmed) || /\s/.test(trimmed)) {
     throw new ApiClayError(
       "INVALID_WEB_ORIGIN",
-      `Web origin must be a non-empty origin without whitespace or control characters: ${raw}`
+      `Web origin must be a non-empty origin without whitespace or control characters: ${raw}`,
     );
   }
   return trimmed;
@@ -920,7 +920,13 @@ export function normalizeClientAppRouteTemplatePath(rawPath: string): string {
     } catch {
       throw new ApiClayError("INVALID_PATH", `Malformed percent-encoding in segment: ${seg}`);
     }
-    if (decoded === "." || decoded === ".." || decoded.includes("/") || decoded.includes("\\") || CONTROL_CHAR_RE.test(decoded)) {
+    if (
+      decoded === "." ||
+      decoded === ".." ||
+      decoded.includes("/") ||
+      decoded.includes("\\") ||
+      CONTROL_CHAR_RE.test(decoded)
+    ) {
       throw new ApiClayError("INVALID_PATH", `Unsafe Client App route segment rejected: ${seg}`);
     }
   }
@@ -1061,12 +1067,15 @@ export function validateOwnProxyHostname(raw: string): string {
   if (trimmed.includes("@") || trimmed.includes("/") || trimmed.includes("?") || trimmed.includes("#")) {
     throw new ApiClayError(
       "INVALID_PROXY_CONFIG",
-      "Proxy hostname must be host:port only. Put username and password in their dedicated preferences."
+      "Proxy hostname must be host:port only. Put username and password in their dedicated preferences.",
     );
   }
   const lastColon = trimmed.lastIndexOf(":");
   if (lastColon <= 0 || lastColon === trimmed.length - 1) {
-    throw new ApiClayError("INVALID_PROXY_CONFIG", "Proxy hostname must include a port (for example proxy.example.com:8080).");
+    throw new ApiClayError(
+      "INVALID_PROXY_CONFIG",
+      "Proxy hostname must include a port (for example proxy.example.com:8080).",
+    );
   }
   const host = trimmed.slice(0, lastColon);
   const portRaw = trimmed.slice(lastColon + 1);
@@ -1115,7 +1124,7 @@ export function buildOwnProxyConfig(creds: OwnProxyCredentials): Record<string, 
 export function attachOwnProxyIfHostMatches(
   rawProxy: string | Record<string, unknown> | undefined,
   savedOwnProxy?: OwnProxyCredentials | null,
-  useOwnProxy = false
+  useOwnProxy = false,
 ): string | Record<string, unknown> | undefined {
   if (!useOwnProxy) {
     return rawProxy;
@@ -1123,7 +1132,7 @@ export function attachOwnProxyIfHostMatches(
   if (!savedOwnProxy?.hostname?.trim()) {
     throw new ApiClayError(
       "MISSING_OWN_PROXY",
-      "No own proxy configured. Set Own Proxy Host:Port in Raycast Extension Preferences."
+      "No own proxy configured. Set Own Proxy Host:Port in Raycast Extension Preferences.",
     );
   }
   if (!rawProxy || (typeof rawProxy === "string" && !rawProxy.trim())) {
@@ -1133,7 +1142,7 @@ export function attachOwnProxyIfHostMatches(
   if ("apiclay" in normalized) {
     throw new ApiClayError(
       "INVALID_PROXY_CONFIG",
-      "Cannot combine an ApiClay managed proxy pool with own-proxy credentials. Clear Proxy Settings JSON or uncheck 'Use my own proxy'."
+      "Cannot combine an ApiClay managed proxy pool with own-proxy credentials. Clear Proxy Settings JSON or uncheck 'Use my own proxy'.",
     );
   }
   const savedHost = validateOwnProxyHostname(savedOwnProxy.hostname);
@@ -1141,7 +1150,7 @@ export function attachOwnProxyIfHostMatches(
   if (targetHost !== savedHost) {
     throw new ApiClayError(
       "PROXY_HOST_MISMATCH",
-      `Saved own-proxy credentials only apply to ${savedHost} and will not be sent to a different host.`
+      `Saved own-proxy credentials only apply to ${savedHost} and will not be sent to a different host.`,
     );
   }
   const merged: Record<string, unknown> = { ...normalized, hostname: savedHost };
@@ -1180,7 +1189,7 @@ function assertNoBodyOnGetOrHead(method: string, body: unknown): void {
   if (typeof body === "string" && body.trim() === "") return;
   throw new ApiClayError(
     "BODY_NOT_ALLOWED_FOR_GET",
-    `Request body cannot be sent with ${method}. Choose another HTTP method, or clear the body.`
+    `Request body cannot be sent with ${method}. Choose another HTTP method, or clear the body.`,
   );
 }
 
@@ -1195,7 +1204,7 @@ export function parseJsonObjectInput(raw: string | undefined, fieldLabel: string
   } catch {
     throw new ApiClayError(
       "INVALID_JSON",
-      `${fieldLabel} must be valid JSON. Check for unescaped quotes or line breaks inside string values.`
+      `${fieldLabel} must be valid JSON. Check for unescaped quotes or line breaks inside string values.`,
     );
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -1214,7 +1223,7 @@ export function parseJsonValueInput(raw: string | undefined, fieldLabel: string)
   } catch {
     throw new ApiClayError(
       "INVALID_JSON",
-      `${fieldLabel} must be valid JSON. Check for unescaped quotes or line breaks inside string values.`
+      `${fieldLabel} must be valid JSON. Check for unescaped quotes or line breaks inside string values.`,
     );
   }
 }
@@ -1224,7 +1233,7 @@ export function buildGatewayUrl(
   vendor: string,
   routePath: string,
   query?: Record<string, string | number | boolean | undefined | null>,
-  allowInsecureLocalhost = false
+  allowInsecureLocalhost = false,
 ): string {
   const safeBase = validateBaseUrl(baseUrl, allowInsecureLocalhost);
   const safeVendor = validateVendor(vendor);
@@ -1254,7 +1263,7 @@ export function buildMcpUrl(baseUrl: string, allowInsecureLocalhost = false): st
 
 export function buildControlHeaders(
   options: ControlHeaderOptions,
-  _scope: "route" | "extract" = "extract"
+  _scope: "route" | "extract" = "extract",
 ): Record<string, string> {
   const headers: Record<string, string> = {};
   if (options.htmlFormat && options.htmlFormat.trim() !== "") {
@@ -1318,9 +1327,7 @@ export function extractResponseBillingHeaders(headers: Record<string, string>): 
   return billing;
 }
 
-export function normalizeMcpQuery(
-  query?: Record<string, unknown>
-): Record<string, string> | undefined {
+export function normalizeMcpQuery(query?: Record<string, unknown>): Record<string, string> | undefined {
   if (query === undefined) {
     return undefined;
   }
@@ -1347,7 +1354,11 @@ export function validateMcpBodyObject(body: unknown): Record<string, unknown> {
   return body as Record<string, unknown>;
 }
 
-export function buildMcpRequest(method: string, params: Record<string, unknown> | undefined, id: number | string): McpRpcRequest {
+export function buildMcpRequest(
+  method: string,
+  params: Record<string, unknown> | undefined,
+  id: number | string,
+): McpRpcRequest {
   const payload: McpRpcRequest = { jsonrpc: "2.0", id, method };
   if (params !== undefined) {
     payload.params = params;
@@ -1438,14 +1449,14 @@ export class ApiClayClient {
     if (!key) {
       throw new ApiClayError(
         "MISSING_API_KEY",
-        "ApiClay API key is missing. Configure it in Raycast Extension Preferences."
+        "ApiClay API key is missing. Configure it in Raycast Extension Preferences.",
       );
     }
     validateHeaderValue("Authorization", `Bearer ${key}`);
     this.apiKey = key;
     this.allowInsecureLocalhost = Boolean(config.allowInsecureLocalhost);
     this.baseUrl = validateBaseUrl(config.baseUrl, this.allowInsecureLocalhost);
-    this.timeoutMs = config.timeoutMs ?? 30_000;
+    this.timeoutMs = config.timeoutMs ?? 120_000;
     this.fetchImpl = config.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.nextRpcId = 1;
   }
@@ -1457,7 +1468,7 @@ export class ApiClayClient {
   private async fetchWithTimeout<T>(
     url: string,
     init: RequestInit,
-    consume: (res: Response) => Promise<T>
+    consume: (res: Response) => Promise<T>,
   ): Promise<T> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
@@ -1491,7 +1502,7 @@ export class ApiClayClient {
         },
         body: JSON.stringify(rpcBody),
       },
-      async (response) => ({ res: response, rawText: await response.text() })
+      async (response) => ({ res: response, rawText: await response.text() }),
     );
     let parsed: McpRpcResponse<T>;
     try {
@@ -1503,10 +1514,12 @@ export class ApiClayClient {
         isAuth
           ? `ApiClay rejected your API key (HTTP ${res.status}). Check your API key in Raycast Extension Preferences.`
           : rawText || `MCP request failed with HTTP ${res.status}`,
-        res.status
+        res.status,
       );
     }
-    const hasRpcErrorObject = Boolean(parsed && typeof parsed === "object" && parsed.error && typeof parsed.error === "object");
+    const hasRpcErrorObject = Boolean(
+      parsed && typeof parsed === "object" && parsed.error && typeof parsed.error === "object",
+    );
     if (!res.ok && !hasRpcErrorObject) {
       const errObj = parsed as unknown as { error?: string; code?: string; message?: string };
       const ownCode = typeof errObj.code === "string" && errObj.code === errObj.error ? errObj.code : undefined;
@@ -1515,7 +1528,7 @@ export class ApiClayClient {
           "AUTH_FAILED",
           `ApiClay rejected your API key (HTTP ${res.status})${errObj.message ? `: ${errObj.message}` : ". Check your API key in Raycast Extension Preferences."}`,
           res.status,
-          parsed
+          parsed,
         );
       }
       if (ownCode === "INSUFFICIENT_BALANCE" || res.status === 402) {
@@ -1523,7 +1536,7 @@ export class ApiClayClient {
           "INSUFFICIENT_BALANCE",
           `Your ApiClay account does not have enough credits (HTTP 402)${errObj.message ? `: ${errObj.message}` : ". Add credits at https://apiclay.com/dashboard."}`,
           res.status,
-          parsed
+          parsed,
         );
       }
       const errMsg =
@@ -1531,8 +1544,7 @@ export class ApiClayClient {
           ? errObj.message
           : `MCP request failed with HTTP ${res.status}`;
       const errCode =
-        ownCode ??
-        (typeof errObj.error === "string" && errObj.error.trim() ? errObj.error : "MCP_HTTP_ERROR");
+        ownCode ?? (typeof errObj.error === "string" && errObj.error.trim() ? errObj.error : "MCP_HTTP_ERROR");
       throw new ApiClayError(errCode, errMsg, res.status, parsed);
     }
     return parsed;
@@ -1550,12 +1562,14 @@ export class ApiClayClient {
     return rpc.result ?? {};
   }
 
-  async searchApis(params: {
-    query?: string;
-    category?: string;
-    datasource_type?: string;
-    limit?: number;
-  } = {}): Promise<McpSearchOutput> {
+  async searchApis(
+    params: {
+      query?: string;
+      category?: string;
+      datasource_type?: string;
+      limit?: number;
+    } = {},
+  ): Promise<McpSearchOutput> {
     const args: Record<string, unknown> = {};
     if (params.query?.trim()) args.query = params.query.trim();
     if (params.category?.trim()) args.category = params.category.trim();
@@ -1695,7 +1709,10 @@ export class ApiClayClient {
       args.local_calls_per_hour = assertFiniteNumber(params.local_calls_per_hour, "local_calls_per_hour", true);
     }
     if (params.spend_alert_credits_per_day !== undefined) {
-      args.spend_alert_credits_per_day = assertFiniteNumber(params.spend_alert_credits_per_day, "spend_alert_credits_per_day");
+      args.spend_alert_credits_per_day = assertFiniteNumber(
+        params.spend_alert_credits_per_day,
+        "spend_alert_credits_per_day",
+      );
     }
     if (Object.keys(args).length === 1) {
       throw new ApiClayError("INVALID_ARGUMENT", "Provide at least one field to update on the Client App");
@@ -1757,7 +1774,7 @@ export class ApiClayClient {
     }
     const requestPath = new URL(url).pathname;
     return this.fetchWithTimeout(url, { method, headers, body }, (res) =>
-      this.toGatewayResponse<T>(res, requestPath, method)
+      this.toGatewayResponse<T>(res, requestPath, method),
     );
   }
 
@@ -1779,7 +1796,7 @@ export class ApiClayClient {
       }),
     };
     return this.fetchWithTimeout(url, { method: "GET", headers }, (res) =>
-      this.toGatewayResponse<T>(res, EXTRACT_ROUTE_PATH, "GET")
+      this.toGatewayResponse<T>(res, EXTRACT_ROUTE_PATH, "GET"),
     );
   }
 
@@ -1836,33 +1853,18 @@ export class ApiClayClient {
         headers,
         body: JSON.stringify(payload),
       },
-      async (response) => ({ res: response, rawText: await response.text() })
+      async (response) => ({ res: response, rawText: await response.text() }),
     );
     if (!res.ok) {
-      let parsed: { error?: string; code?: string; message?: string } | undefined;
-      try {
-        const obj = JSON.parse(rawText) as unknown;
-        if (obj && typeof obj === "object" && !Array.isArray(obj)) {
-          parsed = obj as { error?: string; code?: string; message?: string };
+      let parsed: unknown = rawText;
+      if (rawText.trim().length > 0) {
+        try {
+          parsed = JSON.parse(rawText);
+        } catch {
+          parsed = rawText;
         }
-      } catch {
-        // Keep rawText fallback
       }
-      const ownCode =
-        typeof parsed?.code === "string" && parsed.code === parsed.error ? parsed.code : undefined;
-      const msg = parsed?.message ?? (rawText || `Batch extract failed (${res.status})`);
-      if (ownCode === "AUTH_FAILED" || res.status === 401) {
-        throw new ApiClayError("AUTH_FAILED", `ApiClay rejected your API key (HTTP ${res.status}): ${msg}`, res.status, parsed);
-      }
-      if (ownCode === "INSUFFICIENT_BALANCE" || res.status === 402) {
-        throw new ApiClayError(
-          "INSUFFICIENT_BALANCE",
-          `Your ApiClay account does not have enough credits (HTTP 402): ${msg}`,
-          res.status,
-          parsed
-        );
-      }
-      throw new ApiClayError(ownCode ?? parsed?.code ?? parsed?.error ?? `HTTP_${res.status}`, msg, res.status, parsed);
+      this.throwGatewayHttpError(res.status, rawText, parsed, EXTRACT_ROUTE_PATH);
     }
     return {
       status: res.status,
@@ -1978,7 +1980,7 @@ export class ApiClayClient {
       body?: unknown;
       contentType?: string;
       requestId?: string;
-    } = {}
+    } = {},
   ): Promise<GatewayResponse<T>> {
     const url = new URL(`${this.baseUrl}${bridgePath}`);
     if (options.query) {
@@ -1997,7 +1999,7 @@ export class ApiClayClient {
       body = typeof options.body === "string" ? options.body : JSON.stringify(options.body);
     }
     return this.fetchWithTimeout(url.toString(), { method, headers, body }, (res) =>
-      this.toGatewayResponse<T>(res, bridgePath, method)
+      this.toGatewayResponse<T>(res, bridgePath, method),
     );
   }
 
@@ -2008,7 +2010,7 @@ export class ApiClayClient {
 
   async cancelAsyncRun<T = Record<string, unknown>>(
     runId: string,
-    options: { onlyApproving?: boolean } = {}
+    options: { onlyApproving?: boolean } = {},
   ): Promise<GatewayResponse<T>> {
     const safeRunId = validateBridgeId(runId, "run_id");
     return this.restBridgeRequest<T>("DELETE", `/v1/api/apiclay/runs/${safeRunId}`, {
@@ -2018,7 +2020,7 @@ export class ApiClayClient {
 
   async approveAsyncRun<T = Record<string, unknown>>(
     runId: string,
-    inputs?: Record<string, unknown>
+    inputs?: Record<string, unknown>,
   ): Promise<GatewayResponse<T>> {
     const safeRunId = validateBridgeId(runId, "run_id");
     const body = inputs !== undefined ? validateMcpBodyObject(inputs) : undefined;
@@ -2099,7 +2101,7 @@ export class ApiClayClient {
 
   async restSetMonitorActive<T = Record<string, unknown>>(
     monitorId: string,
-    active: boolean
+    active: boolean,
   ): Promise<GatewayResponse<T>> {
     const safeId = validateBridgeId(monitorId, "monitor_id");
     const existingRes = await this.restGetMonitor<Record<string, unknown>>(safeId);
@@ -2153,7 +2155,7 @@ export class ApiClayClient {
   }
 
   async restCreateWebset<T = Record<string, unknown>>(
-    params: WebsetCreateParams | { csv: string }
+    params: WebsetCreateParams | { csv: string },
   ): Promise<GatewayResponse<T>> {
     if ("csv" in params) {
       if (!params.csv.trim()) throw new ApiClayError("INVALID_CSV", "CSV content is required");
@@ -2171,7 +2173,7 @@ export class ApiClayClient {
 
   async restGetWebsetRows<T = Record<string, unknown>>(
     websetId: string,
-    params: WebsetRowsParams = {}
+    params: WebsetRowsParams = {},
   ): Promise<GatewayResponse<T>> {
     const safeId = validateBridgeId(websetId, "webset_id");
     const query: Record<string, string | number | undefined> = {};
@@ -2182,13 +2184,13 @@ export class ApiClayClient {
 
   async restExportWebset<T = WebsetExportDescriptor>(
     websetId: string,
-    format: WebsetExportFormat | string
+    format: WebsetExportFormat | string,
   ): Promise<GatewayResponse<T>> {
     const safeId = validateBridgeId(websetId, "webset_id");
     const safeFormat = validateSafeUrlSegment(format, "INVALID_EXPORT", "export format");
     const res = await this.restBridgeRequest<T>(
       "GET",
-      `/v1/websets/${safeId}/export.${encodeURIComponent(safeFormat)}`
+      `/v1/websets/${safeId}/export.${encodeURIComponent(safeFormat)}`,
     );
     const retryHeader = res.headers["retry-after"];
     if (retryHeader && res.data && typeof res.data === "object" && !Array.isArray(res.data)) {
@@ -2207,7 +2209,7 @@ export class ApiClayClient {
 
   async restResumeWebset<T = Record<string, unknown>>(
     websetId: string,
-    params?: WebsetResumeParams
+    params?: WebsetResumeParams,
   ): Promise<GatewayResponse<T>> {
     const safeId = validateBridgeId(websetId, "webset_id");
     let body: Record<string, unknown> | undefined;
@@ -2256,13 +2258,13 @@ export class ApiClayClient {
   }
 
   async restCreateAutomation<T = Record<string, unknown>>(
-    payload: Record<string, unknown>
+    payload: Record<string, unknown>,
   ): Promise<GatewayResponse<T>> {
     return this.restBridgeRequest<T>("POST", "/v1/automations", { body: validateMcpBodyObject(payload) });
   }
 
   async restListAutomationRuns<T = Record<string, unknown>>(
-    params: AutomationRunsParams = {}
+    params: AutomationRunsParams = {},
   ): Promise<GatewayResponse<T>> {
     const query: Record<string, string | number | undefined> = {};
     if (params.automation_id?.trim()) query.automation_id = validateBridgeId(params.automation_id, "automation_id");
@@ -2272,15 +2274,17 @@ export class ApiClayClient {
 
   private validateMonitorPayload(
     params: MonitorCreateParams | MonitorUpdateParams,
-    _requireWebhook: boolean
+    _requireWebhook: boolean,
   ): Record<string, unknown> {
     const name = params.name?.trim() ?? "";
     if (!name) throw new ApiClayError("INVALID_NAME", "Monitor name is required");
-    if (!params.target || typeof params.target !== "object") throw new ApiClayError("INVALID_TARGET", "Monitor target is required");
+    if (!params.target || typeof params.target !== "object")
+      throw new ApiClayError("INVALID_TARGET", "Monitor target is required");
     const vendor = validateVendor(params.target.vendor);
     const routePath = normalizeRoutePath(params.target.path);
     const method = validateMethod(params.target.method);
-    if (!params.schedule || typeof params.schedule !== "object") throw new ApiClayError("INVALID_SCHEDULE", "Monitor schedule is required");
+    if (!params.schedule || typeof params.schedule !== "object")
+      throw new ApiClayError("INVALID_SCHEDULE", "Monitor schedule is required");
     if (params.schedule.interval_seconds !== undefined) {
       assertFiniteNumber(params.schedule.interval_seconds, "schedule.interval_seconds", true);
     }
@@ -2346,7 +2350,8 @@ export class ApiClayClient {
     if (params.datasource_value !== undefined) out.datasource_value = params.datasource_value;
     if (params.custom_http_routes !== undefined) out.custom_http_routes = params.custom_http_routes;
     if (params.datasource_tables !== undefined) out.datasource_tables = params.datasource_tables;
-    if (params.datasource_airtable_token !== undefined) out.datasource_airtable_token = params.datasource_airtable_token;
+    if (params.datasource_airtable_token !== undefined)
+      out.datasource_airtable_token = params.datasource_airtable_token;
     if (params.trial_enabled !== undefined) out.trial_enabled = Boolean(params.trial_enabled);
     if (params.trial_requests !== undefined) {
       out.trial_requests = assertFiniteNumber(params.trial_requests, "trial_requests", true);
@@ -2372,7 +2377,7 @@ export class ApiClayClient {
         throw new ApiClayError(
           "BINARY_TOO_LARGE",
           `Binary response (${declared.toLocaleString()} bytes) exceeds the ${maxBytes.toLocaleString()}-byte inline limit.`,
-          res.status
+          res.status,
         );
       }
     }
@@ -2396,7 +2401,7 @@ export class ApiClayClient {
             throw new ApiClayError(
               "BINARY_TOO_LARGE",
               `Binary response exceeds the ${maxBytes.toLocaleString()}-byte inline limit.`,
-              res.status
+              res.status,
             );
           }
           chunks.push(value);
@@ -2422,17 +2427,13 @@ export class ApiClayClient {
       throw new ApiClayError(
         "BINARY_TOO_LARGE",
         `Binary response (${buffer.byteLength.toLocaleString()} bytes) exceeds the ${maxBytes.toLocaleString()}-byte inline limit.`,
-        res.status
+        res.status,
       );
     }
     return buffer;
   }
 
-  private async toGatewayResponse<T>(
-    res: Response,
-    requestPath = "",
-    method = "GET"
-  ): Promise<GatewayResponse<T>> {
+  private async toGatewayResponse<T>(res: Response, requestPath = "", method = "GET"): Promise<GatewayResponse<T>> {
     const responseHeaders = headersToRecord(res.headers);
     const contentType = res.headers.get("content-type") ?? "";
     const billing = extractResponseBillingHeaders(responseHeaders);
@@ -2468,49 +2469,7 @@ export class ApiClayClient {
       }
     }
     if (!res.ok) {
-      const errObj =
-        data && typeof data === "object" && !Array.isArray(data)
-          ? (data as { code?: string; error?: string; message?: string })
-          : undefined;
-      const ownCode =
-        errObj && typeof errObj.code === "string" && errObj.code === errObj.error ? errObj.code : undefined;
-      const isCalledApi = requestPath.startsWith("/v1/api/") && !requestPath.startsWith("/v1/api/apiclay/");
-      const rawMessage = errObj?.message ?? (rawText || `Request failed with HTTP ${res.status}`);
-
-      if (ownCode === "AUTH_FAILED" || (!isCalledApi && res.status === 401)) {
-        throw new ApiClayError(
-          "AUTH_FAILED",
-          `ApiClay rejected your API key (HTTP ${res.status}): ${rawMessage}`,
-          res.status,
-          data
-        );
-      }
-      if (ownCode === "INSUFFICIENT_BALANCE" || (!isCalledApi && res.status === 402)) {
-        throw new ApiClayError(
-          "INSUFFICIENT_BALANCE",
-          `Your ApiClay account does not have enough credits (HTTP 402): ${rawMessage}`,
-          res.status,
-          data
-        );
-      }
-      if (isCalledApi && !ownCode && (res.status === 401 || res.status === 402)) {
-        throw new ApiClayError(
-          `UPSTREAM_HTTP_${res.status}`,
-          `The API you called answered with HTTP ${res.status} (not from your ApiClay account): ${rawMessage}`,
-          res.status,
-          data,
-          { isUpstreamError: true }
-        );
-      }
-
-      const isResourceNotFound = res.status === 404 && !errObj?.code;
-      throw new ApiClayError(
-        ownCode ?? errObj?.code ?? errObj?.error ?? `HTTP_${res.status}`,
-        rawMessage,
-        res.status,
-        data,
-        { isNotFound: isResourceNotFound }
-      );
+      this.throwGatewayHttpError(res.status, rawText, data, requestPath);
     }
     return {
       status: res.status,
@@ -2522,6 +2481,63 @@ export class ApiClayClient {
       rawText,
       isBinary: false,
     };
+  }
+
+  private throwGatewayHttpError(status: number, rawText: string, data: unknown, requestPath: string): never {
+    const errObj =
+      data && typeof data === "object" && !Array.isArray(data)
+        ? (data as { code?: string; error?: string; message?: string })
+        : undefined;
+    const ownCode =
+      errObj && typeof errObj.code === "string" && errObj.code && errObj.code === errObj.error
+        ? errObj.code
+        : undefined;
+    const isCalledApi = requestPath.startsWith("/v1/api/") && !requestPath.startsWith("/v1/api/apiclay/runs/");
+    const isApiClayRefusal = Boolean(ownCode && ownCode !== "SOURCE_UNAVAILABLE");
+    const rawMessage = errObj?.message ?? (rawText || `Request failed with HTTP ${status}`);
+
+    if (ownCode === "AUTH_FAILED" || (!isCalledApi && status === 401)) {
+      throw new ApiClayError(
+        "AUTH_FAILED",
+        `ApiClay rejected your API key (HTTP ${status}): ${rawMessage}`,
+        status,
+        data,
+      );
+    }
+    if (status === 402 && (ownCode === "INSUFFICIENT_BALANCE" || !isCalledApi)) {
+      throw new ApiClayError(
+        "INSUFFICIENT_BALANCE",
+        `Your ApiClay account does not have enough credits (HTTP 402): ${rawMessage}`,
+        status,
+        data,
+      );
+    }
+    if (status === 429 && (!isCalledApi || ownCode === "RATE_LIMIT_REACHED" || ownCode === "POLICY_LIMIT_EXCEEDED")) {
+      const rateCode = ownCode ?? "RATE_LIMIT_REACHED";
+      throw new ApiClayError(
+        rateCode,
+        `ApiClay rate or policy limit reached (HTTP 429, ${rateCode}): ${rawMessage}`,
+        status,
+        data,
+      );
+    }
+    if (status === 403 && isApiClayRefusal) {
+      throw new ApiClayError(ownCode!, `ApiClay refused request (HTTP 403, ${ownCode}): ${rawMessage}`, status, data);
+    }
+    if (isCalledApi && !isApiClayRefusal && (status === 401 || status === 402 || status === 403 || status === 429)) {
+      throw new ApiClayError(
+        `UPSTREAM_HTTP_${status}`,
+        `The API or webpage you called answered with HTTP ${status} (not from your ApiClay account): ${rawMessage}`,
+        status,
+        data,
+        { isUpstreamError: true },
+      );
+    }
+
+    const isResourceNotFound = status === 404 && !errObj?.code;
+    throw new ApiClayError(ownCode ?? errObj?.code ?? errObj?.error ?? `HTTP_${status}`, rawMessage, status, data, {
+      isNotFound: isResourceNotFound,
+    });
   }
 }
 
@@ -2599,10 +2615,7 @@ export function generateExtractCurlSnippet(options: {
     proxyConfig: options.proxyConfig?.trim() || DEFAULT_PROXY_CONFIG,
     requestId: options.requestId,
   });
-  const lines: string[] = [
-    `curl -X GET ${shellQuote(fullUrl)} \\`,
-    '  -H "Authorization: Bearer ${APICLAY_API_KEY}"',
-  ];
+  const lines: string[] = [`curl -X GET ${shellQuote(fullUrl)} \\`, '  -H "Authorization: Bearer ${APICLAY_API_KEY}"'];
   for (const [k, v] of Object.entries(headers)) {
     lines[lines.length - 1] += " \\";
     lines.push(`  -H ${shellQuote(`${k}: ${v}`)}`);
@@ -2615,7 +2628,7 @@ export function generateJavaScriptSnippet(options: SnippetOptions, typescript = 
   const fullUrl = buildGatewayUrl(options.baseUrl ?? DEFAULT_BASE_URL, options.vendor, options.path, options.query);
   const mergedHeaders = mergeSnippetHeaders(options);
 
-  const headerLines = ['    Authorization: `Bearer ${apiKey}`'];
+  const headerLines = ["    Authorization: `Bearer ${apiKey}`"];
   const hasContentType = Object.keys(mergedHeaders).some((k) => k.toLowerCase() === "content-type");
   if (method !== "GET" && method !== "HEAD" && options.body !== undefined && !hasContentType) {
     headerLines.push('    "Content-Type": "application/json"');
@@ -2641,7 +2654,7 @@ export function generateJavaScriptSnippet(options: SnippetOptions, typescript = 
     "});",
     "if (!response.ok) throw new Error(`HTTP ${response.status}: ${await response.text()}`);",
     `const data${typescript ? ": unknown" : ""} = await response.json();`,
-    "console.log(data);"
+    "console.log(data);",
   );
   return lines.join("\n");
 }
@@ -2674,8 +2687,13 @@ export function generatePythonSnippet(options: SnippetOptions): string {
     lines.push(`payload = ${JSON.stringify(options.body, null, 4)}`);
     args.push("json=payload");
   }
-  args.push("timeout=30");
-  lines.push("", `response = requests.request(${args.join(", ")})`, "response.raise_for_status()", "print(response.json())");
+  args.push("timeout=120");
+  lines.push(
+    "",
+    `response = requests.request(${args.join(", ")})`,
+    "response.raise_for_status()",
+    "print(response.json())",
+  );
   return lines.join("\n");
 }
 
@@ -2697,7 +2715,8 @@ export function generateClientAppSnippet(options: {
   if (baseUrl !== DEFAULT_BASE_URL) {
     startOptions.baseUrl = baseUrl;
   }
-  const paramsJson = options.params && Object.keys(options.params).length > 0 ? JSON.stringify(options.params, null, 2) : "{}";
+  const paramsJson =
+    options.params && Object.keys(options.params).length > 0 ? JSON.stringify(options.params, null, 2) : "{}";
   const callExpr =
     method === "GET"
       ? `await ApiClay.call(${JSON.stringify(`${vendor}/${routePath}`)}, ${paramsJson})`
@@ -2737,7 +2756,7 @@ export function generateMcpConfigJson(baseUrl = DEFAULT_BASE_URL): string {
       },
     },
     null,
-    2
+    2,
   );
 }
 
@@ -2855,7 +2874,7 @@ export function formatClientAppDetailMarkdown(detail: ClientAppsListOutput): str
   }
   if (detail.today) {
     lines.push(
-      `- **Today (UTC):** \`${detail.today.calls}\` calls, \`${detail.today.errors}\` errors, \`${detail.today.credits_spent}\` credits`
+      `- **Today (UTC):** \`${detail.today.calls}\` calls, \`${detail.today.errors}\` errors, \`${detail.today.credits_spent}\` credits`,
     );
   }
   if (app.web_origins && app.web_origins.length > 0) {
